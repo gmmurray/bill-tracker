@@ -31,6 +31,16 @@ Organized by the surface or system the idea relates to. Each entry should explai
 
 ---
 
+## Skip Cycle
+
+- **A skip reason / note.** Genuinely useful ("zero balance", "vendor credit") and the only real candidate for a second column on `bill_instances`. Deferred: a skip is a *resolution*, not an annotation, and v1 should establish the resolution before it grows fields. Revisit once skips have been used for a month, when the reasons are known rather than guessed.
+- **Auto-skip rules** ("skip every December", "skip when the amount is 0"). Deferred: that is a recurring-schedule feature, and it would put derived cycle state back into storage — the thing the JIT paradigm exists to avoid.
+- **Skipping a bill across a range of months.** Bulk-skip is a plausible follow-up; one cycle at a time first.
+- **`Hide skipped` on the History page.** Deferred: the page's stated design is filter-free.
+- **Converging `PayBillDialog` into `PayCycleDialog`.** Bill detail's `Mark Paid` still infers its cycle client-side, which is why it is the one pay entry point with no skip action. Real duplication, surfaced by the skip work but not caused by it — deferred as its own change.
+
+---
+
 ## Bill Detail Page
 
 - **Historical trend chart for variable-amount bills.** Utilities and similar bills fluctuate; a small line chart over the last 12 months of `amountActual` would be valuable. Deferred until enough payment history accumulates to make it meaningful.

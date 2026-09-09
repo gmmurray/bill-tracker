@@ -13,6 +13,7 @@ import type {
   BulkAssignBillsInput,
   CreateBillInput,
   LogHistoricalPaymentInput,
+  SkipBillCycleInput,
   UpdateBillInput,
 } from './bills-model';
 import {
@@ -30,6 +31,8 @@ import {
   logHistoricalPayment,
   recordBillPayment,
   restoreBill,
+  skipBillCycle,
+  unskipCycle,
   updateBill,
   updateBillInstance,
 } from './bills-service';
@@ -211,6 +214,51 @@ export function useRecordBillPayment() {
     },
     onError: err => {
       toast.error(getErrorMessage(err, 'Failed to record payment'));
+    },
+  });
+}
+
+/**
+ * Skip and unskip share `useRecordBillPayment`'s four invalidations. Missing
+ * any one leaves a resolved cycle looking owed on some other surface until a
+ * hard refresh — the history prefix in particular is easy to forget, since
+ * skips appear in that ledger too.
+ */
+function invalidateCycleResolution(
+  queryClient: ReturnType<typeof useQueryClient>,
+  billId: string,
+) {
+  queryClient.invalidateQueries({ queryKey: billKeys.lists() });
+  queryClient.invalidateQueries({ queryKey: billKeys.detail(billId) });
+  queryClient.invalidateQueries({ queryKey: billKeys.recentInstances() });
+  queryClient.invalidateQueries({ queryKey: [...billKeys.all, 'history'] });
+}
+
+export function useSkipBillCycle() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: SkipBillCycleInput) => skipBillCycle({ data: input }),
+    onSuccess: (_data, variables) => {
+      toast.success('Cycle skipped');
+      invalidateCycleResolution(queryClient, variables.billId);
+    },
+    onError: err => {
+      toast.error(getErrorMessage(err, 'Failed to skip cycle'));
+    },
+  });
+}
+
+export function useUnskipCycle() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: { instanceId: string; billId: string }) =>
+      unskipCycle({ data: { instanceId: input.instanceId } }),
+    onSuccess: (_data, variables) => {
+      toast.success('Skip removed');
+      invalidateCycleResolution(queryClient, variables.billId);
+    },
+    onError: err => {
+      toast.error(getErrorMessage(err, 'Failed to remove skip'));
     },
   });
 }

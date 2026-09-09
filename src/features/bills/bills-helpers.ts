@@ -28,13 +28,20 @@ export function clampDayToMonth(
   return Math.min(daysInMonth, day);
 }
 
-export function computeNearestUnpaidDueDate(
+/**
+ * The first cycle at or after today that has no ledger row.
+ *
+ * "Unresolved", not "unpaid": a skip occupies `(billId, dueDate)` exactly as a
+ * payment does, so the walk steps past a skipped cycle for the same reason it
+ * steps past a paid one — that cycle is finished.
+ */
+export function computeNearestUnresolvedDueDate(
   dueDayOfMonth: number,
   existingInstances: BillInstance[],
   today: Date,
   createdAt?: Date,
 ): string {
-  const paidDates = new Set(existingInstances.map(i => i.dueDate));
+  const resolvedDates = new Set(existingInstances.map(i => i.dueDate));
   const createdAtDateStr = createdAt
     ? isoDate(
         createdAt.getFullYear(),
@@ -50,7 +57,7 @@ export function computeNearestUnpaidDueDate(
     const dateStr = isoDate(year, month, day);
     const predatesBill =
       createdAtDateStr !== null && dateStr < createdAtDateStr;
-    if (!predatesBill && !paidDates.has(dateStr)) {
+    if (!predatesBill && !resolvedDates.has(dateStr)) {
       return dateStr;
     }
     month += 1;

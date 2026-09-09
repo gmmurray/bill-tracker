@@ -39,9 +39,11 @@ ORDER BY paid_at DESC, due_date DESC, id DESC
 
 ### Header
 
-Title `Payment History`, with a muted subtitle giving the corpus size: `"{total} payments recorded"`.
+Title `Payment History`, with a muted subtitle giving the corpus size: `"{n} payments recorded"`, plus `" · {k} skipped"` when any skips exist.
 
-That count is a fact about the whole table, safe to state. Resist adding an all-time sum next to it — see *Totals that would be lies* below.
+Both figures come from a single conditional aggregate in `listPaymentHistory` (`count(*)` alongside `sum(case when kind = 'SKIP' ...)`), **not** from counting the fetched page — deriving the skip count client-side would be exactly the failure catalogued below.
+
+Those counts are facts about the whole table, safe to state. Resist adding an all-time sum next to it — see *Totals that would be lies* below.
 
 ### Month dividers
 
@@ -58,16 +60,20 @@ Follows the responsive split already used on `/bills`: `<table className="hidden
 | Column | Content |
 |---|---|
 | — | Selection checkbox |
-| Paid | `paidAt`, formatted `MMM d, yyyy` |
+| Recorded | `paidAt`, formatted `MMM d, yyyy` |
 | Bill | `bill.name` — links to `/bills/$billId` |
 | Cycle | `dueDate`, the cycle this settled — same `MMM d, yyyy` format |
-| Amount | `formatCurrency(amountActual)`, right-aligned, `tabular-nums` |
+| Amount | `formatCurrency(amountActual)`, right-aligned, `tabular-nums`. A `SKIP` row renders a `Skipped` badge and `—` instead |
 
 Both dates are shown because they routinely differ, and the gap is the interesting part — a payment made Aug 15 settling the Sep 1 cycle is the app's core pay-ahead behaviour made legible. They share a format so the eye can compare them without re-parsing.
 
 `dueDate` is noon-anchored on parse (`` `${dueDate}T12:00:00` ``) per the app-wide convention; `paidAt` is already a full timestamp.
 
 Amount takes the row-anchor treatment established on the dashboard: `text-base font-semibold tracking-tight`.
+
+**The column is `Recorded`, not `Paid`.** `paidAt` is when the entry landed, and for a `kind = 'SKIP'` row no payment happened — `Paid` would be a false label on those rows. `Recorded` is true of both kinds and costs the page nothing: its sort axis and its framing ("when did this entry land") are unchanged. The relabel is deliberate, not drift.
+
+**Skipped cycles appear in this ledger.** They are resolutions, and this page is the record of what happened. They stay selectable, and because a skip stores `amountActual = 0` they contribute nothing to the selection total — the count moves, the dollar figure does not, and the `—` in the Amount column explains why. That behaviour falls out of the stored zero rather than needing a rule of its own.
 
 Rows for **archived bills still appear** and still link to their detail page. History is history.
 
@@ -192,6 +198,8 @@ export type PaymentHistoryRow = BillInstance & {
 };
 ```
 
+`kind` arrives free via `BillInstance`. `history-helpers.ts` needed no change for skips at all: `summarizeSelection` adds zero, and `rowChanged` never sees `kind` mutate on an existing row.
+
 ### Query key and invalidation
 
 `billKeys.history = (page: number, pageSize: number) => [...billKeys.all, 'history', page, pageSize]`.
@@ -263,7 +271,7 @@ Fifth item in the sidebar, after Schedules. Icon `FiClock`.
 
 ## Explicitly not in scope
 
-- **Filters** (by bill, schedule, category, date range). The whole page is a filter-free chronological read; add these only if scanning proves slow in practice.
+- **Filters** (by bill, schedule, category, date range), **including `Hide skipped`.** The whole page is a filter-free chronological read; add these only if scanning proves slow in practice.
 - **Editing from this view.** Amount edits and deletions stay on bill detail, which already owns that UI. Rows link there.
 - **CSV export.**
 - **Real month totals.** Needs a grouped aggregate query — worth doing, but it is a distinct feature from select-and-sum.

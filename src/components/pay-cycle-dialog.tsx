@@ -13,7 +13,10 @@ import { Button } from '#/components/ui/button';
 import { Input } from '#/components/ui/input';
 import { Label } from '#/components/ui/label';
 import type { BillCycle } from '#/features/bills/bills-outlook';
-import { useRecordBillPayment } from '#/features/bills/bills-queries';
+import {
+  useRecordBillPayment,
+  useSkipBillCycle,
+} from '#/features/bills/bills-queries';
 import { getErrorMessage } from '#/lib/utils';
 
 type FormValues = { amountDollars: string };
@@ -27,12 +30,17 @@ export function formatCycleDate(isoDate: string) {
 }
 
 /**
- * Records a payment against one explicit cycle.
+ * Resolves one explicit cycle — by recording a payment, or by skipping it.
  *
  * The cycle comes from the row the user clicked, and is sent to the server
  * verbatim — nothing is inferred at confirm time. The predecessor recomputed
  * "nearest unpaid" from a partial client-side ledger, which could name a cycle
  * the server would not actually write.
+ *
+ * Skip lives here rather than on the row itself because this dialog already
+ * states the full cycle date directly above its buttons. That satisfies the
+ * app's rule that a cycle be named before it is acted on — a rule that matters
+ * at least as much for skipping, which decides which obligation goes quiet.
  */
 export function PayCycleDialog({
   cycle,
@@ -44,6 +52,7 @@ export function PayCycleDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const recordPayment = useRecordBillPayment();
+  const skipCycle = useSkipBillCycle();
   const [conflictError, setConflictError] = React.useState<string | null>(null);
 
   const {
@@ -78,15 +87,37 @@ export function PayCycleDialog({
     }
   }
 
+  /**
+   * No nested confirm. The user is already inside a dialog naming the cycle,
+   * no money moves, and the row that results offers `Unskip` in the same
+   * place — a second gate would be friction bought with nothing.
+   */
+  async function onSkip() {
+    setConflictError(null);
+    try {
+      await skipCycle.mutateAsync({
+        billId: cycle.bill.id,
+        dueDate: cycle.cycleDueDate,
+      });
+      onOpenChange(false);
+    } catch (err) {
+      setConflictError(getErrorMessage(err, 'Failed to skip cycle'));
+    }
+  }
+
   const scheduled = cycle.payByDate !== cycle.cycleDueDate;
+  const busy = isSubmitting || recordPayment.isPending || skipCycle.isPending;
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent>
         <AlertDialogHeader>
-          <AlertDialogTitle>Mark {cycle.bill.name} as paid</AlertDialogTitle>
+          {/* Not "Mark … as paid": the title is asserted at the moment the
+              user is choosing between two resolutions, so it can't name one
+              of them. */}
+          <AlertDialogTitle>{cycle.bill.name}</AlertDialogTitle>
           <AlertDialogDescription>
-            This records one billing cycle. Confirm it&apos;s the right one.
+            One billing cycle. Record what you paid, or skip it.
           </AlertDialogDescription>
         </AlertDialogHeader>
 
@@ -147,17 +178,29 @@ export function PayCycleDialog({
           )}
         </form>
 
-        <AlertDialogFooter>
+        {/* `mr-auto` pins the alternative away from the Cancel/confirm pair,
+            so the two resolutions read as a choice rather than as three
+            equal buttons. `flex-wrap` keeps all three on a narrow phone. */}
+        <AlertDialogFooter className="flex-wrap">
+          <Button
+            variant="default"
+            type="button"
+            className="mr-auto"
+            onClick={onSkip}
+            disabled={busy}
+          >
+            {skipCycle.isPending ? 'Skipping...' : 'Skip cycle'}
+          </Button>
           <AlertDialogCancel>Cancel</AlertDialogCancel>
           <Button
             variant="pay"
             type="submit"
             form="pay-cycle-form"
-            disabled={isSubmitting || recordPayment.isPending}
+            disabled={busy}
           >
             {isSubmitting || recordPayment.isPending
               ? 'Recording...'
-              : 'Confirm payment'}
+              : 'Record payment'}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

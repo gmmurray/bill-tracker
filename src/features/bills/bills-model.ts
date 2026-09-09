@@ -90,11 +90,24 @@ export const recordBillPaymentSchema = z.object({
   billId: z.uuid(),
   amountActual: z.number().int().positive(),
   /**
-   * The exact cycle being settled. Omit to fall back to nearest-unpaid.
+   * The exact cycle being settled. Omit to fall back to nearest-unresolved.
    * The server rejects dates that aren't a canonical cycle of the bill.
    */
   dueDate: z.iso.date().optional(),
 });
+
+/**
+ * Skipping always names its cycle — there is no nearest-unresolved fallback.
+ * Inferring which cycle to *silence* is a worse bet than inferring which to
+ * pay, and every surface that can skip renders one row per cycle, so the
+ * cycle is never actually unknown.
+ */
+export const skipBillCycleSchema = z.object({
+  billId: z.uuid(),
+  dueDate: z.iso.date(),
+});
+
+export type SkipBillCycleInput = z.infer<typeof skipBillCycleSchema>;
 
 export const updateBillInstanceSchema = z.object({
   instanceId: z.uuid(),

@@ -17,7 +17,7 @@ import { getAuthUserId, requireAuth } from '#/features/auth/auth-service';
 import { ConflictError, NotFoundError } from '#/lib/errors';
 import {
   assertCanonicalCycle,
-  computeNearestUnpaidDueDate,
+  computeNearestUnresolvedDueDate,
 } from './bills-helpers';
 import {
   type Bill,
@@ -31,6 +31,7 @@ import {
   listPaymentHistorySchema,
   logHistoricalPaymentSchema,
   recordBillPaymentSchema,
+  skipBillCycleSchema,
   updateBillInstanceSchema,
   updateBillSchema,
 } from './bills-model';
@@ -305,7 +306,7 @@ export const recordBillPayment = createServerFn({ method: 'POST' })
     // The caller may name the exact cycle it is settling. The dashboard does —
     // it renders one row per cycle, so the row the user clicked *is* the cycle
     // to record, with no inference. Callers that omit it fall back to
-    // nearest-unpaid, which is what the older surfaces rely on.
+    // nearest-unresolved, which is what the older surfaces rely on.
     let dueDate: string;
     if (data.dueDate) {
       assertCanonicalCycle(data.dueDate, bill.dueDayOfMonth, bill.createdAt);
@@ -316,7 +317,7 @@ export const recordBillPayment = createServerFn({ method: 'POST' })
         .from(billInstances)
         .where(eq(billInstances.billId, data.billId));
 
-      dueDate = computeNearestUnpaidDueDate(
+      dueDate = computeNearestUnresolvedDueDate(
         bill.dueDayOfMonth,
         existingInstances,
         new Date(),
@@ -341,11 +342,104 @@ export const recordBillPayment = createServerFn({ method: 'POST' })
       return created;
     } catch (err) {
       if (err instanceof Error && /unique/i.test(err.message)) {
-        throw new ConflictError(
-          'A payment for this billing cycle already exists',
-        );
+        throw await cycleConflictError(db, data.billId, dueDate);
       }
       throw err;
+    }
+  });
+
+/**
+ * Words the `UNIQUE(bill_id, due_date)` violation by what actually occupies
+ * the cycle. Only runs on a path that has already failed, so the extra read
+ * costs nothing in the normal case — and "a payment already exists" would be
+ * a plain lie when the blocker is a skip.
+ */
+async function cycleConflictError(
+  db: Database,
+  billId: string,
+  dueDate: string,
+): Promise<ConflictError> {
+  const [existing] = await db
+    .select({ kind: billInstances.kind })
+    .from(billInstances)
+    .where(
+      and(eq(billInstances.billId, billId), eq(billInstances.dueDate, dueDate)),
+    );
+
+  return existing?.kind === 'SKIP'
+    ? new ConflictError('This cycle is marked skipped. Unskip it first.')
+    : new ConflictError('A payment for this billing cycle already exists');
+}
+
+/**
+ * Resolves a cycle without money changing hands.
+ *
+ * Writes a real ledger row rather than a flag: `bill_instances` records how a
+ * cycle was resolved, and the unique constraint is what guarantees a cycle
+ * cannot be both paid and skipped. Undoing this is a plain delete — see
+ * `unskipCycle` — which is why no undo state is stored anywhere.
+ */
+export const skipBillCycle = createServerFn({ method: 'POST' })
+  .validator(skipBillCycleSchema)
+  .handler(async ({ data }) => {
+    const { userId } = await requireAuth({ data: {} });
+    const db = getDb();
+
+    const bill = await getBillById(db, userId, data.billId);
+    if (!bill) throw new NotFoundError('Bill not found');
+
+    assertCanonicalCycle(data.dueDate, bill.dueDayOfMonth, bill.createdAt);
+
+    try {
+      const [created] = await db
+        .insert(billInstances)
+        .values({
+          id: crypto.randomUUID(),
+          userId,
+          billId: data.billId,
+          dueDate: data.dueDate,
+          amountActual: 0,
+          kind: 'SKIP',
+          paidAt: new Date().toISOString(),
+        })
+        .returning();
+
+      if (!created) throw new Error('Failed to insert skip');
+      return created;
+    } catch (err) {
+      if (err instanceof Error && /unique/i.test(err.message)) {
+        throw await cycleConflictError(db, data.billId, data.dueDate);
+      }
+      throw err;
+    }
+  });
+
+/**
+ * Removes a skip, returning the cycle to whatever it derives to.
+ *
+ * `kind = 'SKIP'` is part of the predicate, not an assumption: a stale client
+ * pressing "Unskip" on a row that has since become a payment must not be able
+ * to delete that payment.
+ */
+export const unskipCycle = createServerFn({ method: 'POST' })
+  .validator(instanceIdSchema)
+  .handler(async ({ data }) => {
+    const { userId } = await requireAuth({ data: {} });
+    const db = getDb();
+
+    const deleted = await db
+      .delete(billInstances)
+      .where(
+        and(
+          eq(billInstances.id, data.instanceId),
+          eq(billInstances.userId, userId),
+          eq(billInstances.kind, 'SKIP'),
+        ),
+      )
+      .returning({ id: billInstances.id });
+
+    if (deleted.length === 0) {
+      throw new NotFoundError('Skipped cycle not found');
     }
   });
 
@@ -355,6 +449,8 @@ export const updateBillInstance = createServerFn({ method: 'POST' })
     const { userId } = await requireAuth({ data: {} });
     const db = getDb();
 
+    // `kind = 'PAYMENT'` is a guard, not a filter: a skip has no amount to
+    // edit, and no row coming back is already handled as a 404 below.
     const [updated] = await db
       .update(billInstances)
       .set({ amountActual: data.amountActual })
@@ -362,6 +458,7 @@ export const updateBillInstance = createServerFn({ method: 'POST' })
         and(
           eq(billInstances.id, data.instanceId),
           eq(billInstances.userId, userId),
+          eq(billInstances.kind, 'PAYMENT'),
         ),
       )
       .returning();
@@ -376,12 +473,16 @@ export const deleteBillInstance = createServerFn({ method: 'POST' })
     const { userId } = await requireAuth({ data: {} });
     const db = getDb();
 
+    // Mirrors the guard on `unskipCycle`: deleting a payment and undoing a
+    // skip are different acts with different consequences, and neither
+    // endpoint should be able to perform the other's.
     await db
       .delete(billInstances)
       .where(
         and(
           eq(billInstances.id, data.instanceId),
           eq(billInstances.userId, userId),
+          eq(billInstances.kind, 'PAYMENT'),
         ),
       );
   });
@@ -466,14 +567,25 @@ export const listPaymentHistory = createServerFn({ method: 'GET' })
         )
         .limit(pageSize)
         .offset(offset),
+      // Both totals in one pass. The page's subtitle is a claim about the
+      // whole table, so the skip count has to be a real aggregate — deriving
+      // it from the fetched page would be the exact "totals that would be
+      // lies" failure the page spec warns about.
       db
-        .select({ total: sql<number>`cast(count(*) as integer)` })
+        .select({
+          total: sql<number>`cast(count(*) as integer)`,
+          skipped: sql<number>`cast(sum(case when ${billInstances.kind} = 'SKIP' then 1 else 0 end) as integer)`,
+        })
         .from(billInstances)
         .innerJoin(bills, eq(billInstances.billId, bills.id))
         .where(eq(billInstances.userId, userId)),
     ]);
 
-    return { rows, total: countResult[0]?.total ?? 0 };
+    return {
+      rows,
+      total: countResult[0]?.total ?? 0,
+      skippedTotal: countResult[0]?.skipped ?? 0,
+    };
   });
 
 export const bulkAssignBills = createServerFn({ method: 'POST' })

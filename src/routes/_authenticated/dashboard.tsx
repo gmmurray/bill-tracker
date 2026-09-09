@@ -50,8 +50,16 @@ function DashboardPage() {
   const monthCycles = outlook.cycles.filter(c =>
     c.cycleDueDate.startsWith(monthPrefix),
   );
+  // Two different questions, so two different sets. "How far through the
+  // month am I" counts a skipped cycle as done; "how much have I paid" must
+  // not, since no money moved.
   const monthPaid = monthCycles.filter(c => c.isPaid);
+  const monthSkipped = monthCycles.filter(c => c.isSkipped);
+  const monthResolved = monthCycles.filter(c => c.isResolved);
   const monthPaidCents = monthPaid.reduce((sum, c) => sum + c.amountCents, 0);
+  // A skip contributes 0, so this denominator drops by that bill's expected
+  // amount — which is correct: it is money you are no longer going to pay
+  // this month.
   const monthTotalCents = monthCycles.reduce(
     (sum, c) => sum + c.amountCents,
     0,
@@ -59,7 +67,7 @@ function DashboardPage() {
   const monthPct =
     monthCycles.length === 0
       ? 0
-      : Math.round((monthPaid.length / monthCycles.length) * 100);
+      : Math.round((monthResolved.length / monthCycles.length) * 100);
 
   const owedNowCount =
     outlook.totals.OVERDUE.count + outlook.totals.DUE_NOW.count;
@@ -130,7 +138,9 @@ function DashboardPage() {
                   Settled this month
                 </span>
                 <span className="text-xs text-chill-text-muted tabular-nums">
-                  {monthPaid.length}/{monthCycles.length}
+                  {monthResolved.length}/{monthCycles.length}
+                  {monthSkipped.length > 0 &&
+                    ` · ${monthSkipped.length} skipped`}
                 </span>
               </div>
               <div className="text-lg font-semibold text-chill-text tabular-nums mt-1">
@@ -167,7 +177,7 @@ function DashboardPage() {
                   label={t.label}
                   owed={
                     filterCyclesBySchedule(outlook.cycles, t.id).filter(
-                      c => !c.isPaid,
+                      c => !c.isResolved,
                     ).length
                   }
                   selected={t.id === tab}

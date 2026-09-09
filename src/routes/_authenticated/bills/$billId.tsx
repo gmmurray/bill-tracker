@@ -15,6 +15,7 @@ import {
   AlertDialogTitle,
   AlertDialogTrigger,
 } from '#/components/ui/alert-dialog';
+import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
 import { Card, CardBody, CardFooter, CardHeader } from '#/components/ui/card';
 import { Input } from '#/components/ui/input';
@@ -52,6 +53,8 @@ import {
   useBillDetail,
   useDeleteBillInstance,
   useLogHistoricalPayment,
+  useSkipBillCycle,
+  useUnskipCycle,
   useUpdateBill,
   useUpdateBillInstance,
 } from '#/features/bills/bills-queries';
@@ -730,6 +733,39 @@ function LedgerRow({
   onEditAmount: () => void;
 }) {
   const deleteMutation = useDeleteBillInstance();
+  const unskipMutation = useUnskipCycle();
+  const isSkip = instance.kind === 'SKIP';
+
+  // Unlike the dashboard row, a ledger row has no timing line to say how the
+  // cycle was resolved — so here the badge is the only thing carrying it.
+  if (isSkip) {
+    return (
+      <tr className="border-b border-chill-border last:border-0">
+        <td className="px-4 py-3">
+          <div className="flex items-center gap-2">
+            {formatDueDate(instance.dueDate)}
+            <Badge>Skipped</Badge>
+          </div>
+        </td>
+        <td className="px-4 py-3 text-chill-text-muted">
+          {formatPaidAt(instance.paidAt)}
+        </td>
+        <td className="px-4 py-3 text-right text-chill-text-muted">—</td>
+        <td className="px-4 py-3 text-right">
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={unskipMutation.isPending}
+            onClick={() =>
+              unskipMutation.mutate({ instanceId: instance.id, billId })
+            }
+          >
+            {unskipMutation.isPending ? 'Undoing...' : 'Unskip'}
+          </Button>
+        </td>
+      </tr>
+    );
+  }
 
   return (
     <tr className="border-b border-chill-border last:border-0">
@@ -934,6 +970,7 @@ function LogHistoricalPaymentDrawer({
   onOpenChange: (open: boolean) => void;
 }) {
   const logMutation = useLogHistoricalPayment();
+  const skipMutation = useSkipBillCycle();
 
   const { eligibleCycles, extendedCycle } = React.useMemo(() => {
     const instances = allInstanceDueDates.map(dueDate => ({
@@ -961,8 +998,26 @@ function LogHistoricalPaymentDrawer({
     handleSubmit,
     reset,
     setError,
+    watch,
     formState: { errors, isSubmitting },
   } = useForm<LogPaymentFormValues>();
+
+  // Skip reads the selected cycle straight off the form rather than going
+  // through `handleSubmit`, because the amount field is `required` and a skip
+  // has no amount to give it.
+  const selectedDueDate = watch('dueDate');
+
+  async function onSkip() {
+    if (!selectedDueDate) return;
+    try {
+      await skipMutation.mutateAsync({ billId, dueDate: selectedDueDate });
+      onOpenChange(false);
+    } catch (err) {
+      setError('root', {
+        message: err instanceof Error ? err.message : 'An error occurred',
+      });
+    }
+  }
 
   React.useEffect(() => {
     if (!open) return;
@@ -1124,7 +1179,21 @@ function LogHistoricalPaymentDrawer({
           )}
         </form>
 
-        <ResponsiveDrawerFooter>
+        {/* This drawer is the only surface that reaches cycles older than the
+            current month — the outlook horizon stops at next month — so it is
+            the only place an abandoned old cycle can be skipped. */}
+        <ResponsiveDrawerFooter className="flex-wrap">
+          <Button
+            variant="default"
+            type="button"
+            className="mr-auto"
+            onClick={onSkip}
+            disabled={
+              skipMutation.isPending || mode === 'empty' || !selectedDueDate
+            }
+          >
+            {skipMutation.isPending ? 'Skipping...' : 'Skip cycle'}
+          </Button>
           <ResponsiveDrawerClose asChild>
             <Button variant="default" type="button">
               Cancel

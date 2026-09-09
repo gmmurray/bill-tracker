@@ -30,7 +30,15 @@ import type {
 } from '#/features/bills/bills-model';
 
 /** Where a cycle stands. Ordered by urgency. */
-export type OutlookStatus = 'OVERDUE' | 'DUE_NOW' | 'SCHEDULED' | 'PAID';
+export type OutlookStatus =
+  | 'OVERDUE'
+  | 'DUE_NOW'
+  | 'SCHEDULED'
+  | 'PAID'
+  | 'SKIPPED';
+
+/** How a cycle was resolved, or `null` while it is still owed. */
+export type CycleResolution = 'PAYMENT' | 'SKIP' | null;
 
 /** Which section of the dashboard a cycle sorts into. */
 export type OutlookBucket = 'OVERDUE' | 'DUE_NOW' | 'THIS_MONTH' | 'NEXT_MONTH';
@@ -45,10 +53,24 @@ export type BillCycle = {
   payByDate: string;
   status: OutlookStatus;
   bucket: OutlookBucket;
+  /**
+   * Strictly "money moved" — a `PAYMENT` row exists. Use this for dollar
+   * figures. For "is this cycle finished", use `isResolved`: a skipped cycle
+   * is finished but was never paid, and conflating the two either resurfaces
+   * skips as owed or inflates settled totals.
+   */
   isPaid: boolean;
-  /** The ledger row that settled this cycle, when there is one. */
-  paidInstance: BillInstance | null;
-  /** `amountActual` when settled, otherwise `amountExpected`. Cents. */
+  isSkipped: boolean;
+  /** Finished by either route — nothing further is owed for this cycle. */
+  isResolved: boolean;
+  /** The ledger row that resolved this cycle, when there is one. */
+  instance: BillInstance | null;
+  /**
+   * `amountActual` when resolved, otherwise `amountExpected`. Cents.
+   *
+   * A skip stores `amountActual = 0`, so this yields zero for skipped cycles
+   * without a branch — which is what keeps every downstream sum correct.
+   */
   amountCents: number;
   /** Days past `cycleDueDate`. Zero unless `status` is `OVERDUE`. */
   daysLate: number;
@@ -63,12 +85,18 @@ export type BillOutlook = {
   /** Every cycle in the horizon, urgency-ordered. Never filtered. */
   cycles: BillCycle[];
   byBucket: Record<OutlookBucket, BillCycle[]>;
-  /** Unpaid cycles only, per bucket. */
+  /** Unresolved cycles only, per bucket. */
   totals: Record<OutlookBucket, OutlookTotals>;
   /** Everything still owed across the whole horizon. */
   owed: OutlookTotals;
-  /** Cycles settled within the horizon. */
+  /** Cycles *paid* within the horizon. Skips are not counted here. */
   settled: OutlookTotals;
+  /**
+   * Cycles skipped within the horizon. `cents` is always zero — these are
+   * tracked apart from `settled` so a surface can say "3 settled · 1 skipped"
+   * rather than claiming four settled cycles, one of which moved no money.
+   */
+  skipped: OutlookTotals;
 };
 
 export const BUCKET_ORDER: OutlookBucket[] = [
@@ -146,13 +174,19 @@ export function computePayByDate(
   );
 }
 
+/**
+ * The resolution outranks the calendar, and that ordering is the whole point
+ * of skipping: a skipped cycle whose due date has passed must not come back
+ * as `OVERDUE`, or the skip accomplishes nothing.
+ */
 export function deriveCycleStatus(
   cycleDueDate: string,
   payByDate: string,
   todayKey: string,
-  isPaid: boolean,
+  resolution: CycleResolution,
 ): OutlookStatus {
-  if (isPaid) return 'PAID';
+  if (resolution === 'SKIP') return 'SKIPPED';
+  if (resolution === 'PAYMENT') return 'PAID';
   if (todayKey > cycleDueDate) return 'OVERDUE';
   if (todayKey >= payByDate) return 'DUE_NOW';
   return 'SCHEDULED';
@@ -167,6 +201,10 @@ function bucketFor(
   if (status === 'OVERDUE') return 'OVERDUE';
   if (status === 'DUE_NOW') return 'DUE_NOW';
 
+  // `PAID` and `SKIPPED` fall through to the calendar-month buckets. That is
+  // load-bearing rather than incidental: it is what keeps `THIS_MONTH` and
+  // `NEXT_MONTH` free of anything actionable, which is the property that lets
+  // the UI collapse them by default without hiding work.
   const [year, month] = cycleDueDate.split('-').map(Number) as [number, number];
   return year === todayYear && month === todayMonth
     ? 'THIS_MONTH'
@@ -214,10 +252,15 @@ export function cyclesForBill(
 
     if (cycleDueDate < createdKey) continue;
 
-    const paidInstance = instanceByDueDate.get(cycleDueDate) ?? null;
-    const isPaid = paidInstance !== null;
+    const instance = instanceByDueDate.get(cycleDueDate) ?? null;
+    const resolution: CycleResolution = instance?.kind ?? null;
     const payByDate = computePayByDate(cycleDueDate, payDate);
-    const status = deriveCycleStatus(cycleDueDate, payByDate, todayKey, isPaid);
+    const status = deriveCycleStatus(
+      cycleDueDate,
+      payByDate,
+      todayKey,
+      resolution,
+    );
 
     result.push({
       key: `${bill.id}:${cycleDueDate}`,
@@ -226,9 +269,11 @@ export function cyclesForBill(
       payByDate,
       status,
       bucket: bucketFor(status, cycleDueDate, todayYear, todayMonth),
-      isPaid,
-      paidInstance,
-      amountCents: paidInstance?.amountActual ?? bill.amountExpected,
+      isPaid: resolution === 'PAYMENT',
+      isSkipped: resolution === 'SKIP',
+      isResolved: instance !== null,
+      instance,
+      amountCents: instance?.amountActual ?? bill.amountExpected,
       daysLate: status === 'OVERDUE' ? daysBetween(cycleDueDate, todayKey) : 0,
     });
   }
@@ -241,6 +286,7 @@ const STATUS_RANK: Record<OutlookStatus, number> = {
   DUE_NOW: 1,
   SCHEDULED: 2,
   PAID: 3,
+  SKIPPED: 4,
 };
 
 function compareCycles(a: BillCycle, b: BillCycle): number {
@@ -251,7 +297,8 @@ function compareCycles(a: BillCycle, b: BillCycle): number {
   if (a.bucket === 'OVERDUE' && a.cycleDueDate !== b.cycleDueDate) {
     return a.cycleDueDate < b.cycleDueDate ? -1 : 1;
   }
-  if (a.isPaid !== b.isPaid) return a.isPaid ? 1 : -1;
+  // Resolved rows sink, whether they were paid or skipped.
+  if (a.isResolved !== b.isResolved) return a.isResolved ? 1 : -1;
   if (a.payByDate !== b.payByDate) return a.payByDate < b.payByDate ? -1 : 1;
   if (a.cycleDueDate !== b.cycleDueDate) {
     return a.cycleDueDate < b.cycleDueDate ? -1 : 1;
@@ -297,13 +344,20 @@ export function buildBillOutlook(
   };
   const owed = emptyTotals();
   const settled = emptyTotals();
+  const skipped = emptyTotals();
 
   for (const cycle of cycles) {
     byBucket[cycle.bucket].push(cycle);
 
-    if (cycle.isPaid) {
-      settled.count += 1;
-      settled.cents += cycle.amountCents;
+    // Resolved either way means nothing is owed — but only a payment moved
+    // money, so only a payment adds cents.
+    if (cycle.isResolved) {
+      if (cycle.isPaid) {
+        settled.count += 1;
+        settled.cents += cycle.amountCents;
+      } else {
+        skipped.count += 1;
+      }
       continue;
     }
 
@@ -313,7 +367,7 @@ export function buildBillOutlook(
     owed.cents += cycle.amountCents;
   }
 
-  return { cycles, byBucket, totals, owed, settled };
+  return { cycles, byBucket, totals, owed, settled, skipped };
 }
 
 /**

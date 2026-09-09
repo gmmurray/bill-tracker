@@ -17,6 +17,7 @@ function makeRow(
     billId: 'bill-1',
     dueDate: '2026-08-01',
     amountActual: 10_000,
+    kind: 'PAYMENT',
     paidAt: '2026-08-01T12:00:00.000Z',
     createdAt: '2026-08-01T12:00:00.000Z',
     updatedAt: '2026-08-01T12:00:00.000Z',

@@ -1,0 +1,1 @@
+ALTER TABLE `bill_instances` ADD `kind` text DEFAULT 'PAYMENT' NOT NULL;

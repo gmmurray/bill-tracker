@@ -6,6 +6,7 @@ import {
 } from '@tanstack/react-router';
 import * as React from 'react';
 import { z } from 'zod';
+import { Badge } from '#/components/ui/badge';
 import { Button } from '#/components/ui/button';
 import { Card, CardBody, CardFooter } from '#/components/ui/card';
 import { Checkbox } from '#/components/ui/checkbox';
@@ -133,7 +134,8 @@ function PaymentHistoryPage() {
 
   if (!historyQuery.data) return null;
 
-  const { rows, total } = historyQuery.data;
+  const { rows, total, skippedTotal } = historyQuery.data;
+  const paymentTotal = total - skippedTotal;
   const totalPages = Math.max(1, Math.ceil(total / HISTORY_PAGE_SIZE));
   const sortedSelected = [...selected.values()].sort(comparePaymentHistoryRows);
   const visibleRows = showOnly ? sortedSelected : rows;
@@ -178,7 +180,10 @@ function PaymentHistoryPage() {
           Payment History
         </h1>
         <p className="text-sm text-chill-text-muted mt-1">
-          {total} payment{total === 1 ? '' : 's'} recorded
+          {/* Both figures are real aggregates over the whole table, not sums
+              of the fetched page — see "totals that would be lies". */}
+          {paymentTotal} payment{paymentTotal === 1 ? '' : 's'} recorded
+          {skippedTotal > 0 && ` · ${skippedTotal} skipped`}
         </p>
         {total > 0 && (
           <p className="text-xs text-chill-text-muted mt-0.5">
@@ -214,8 +219,11 @@ function PaymentHistoryPage() {
                       aria-label={showOnly ? 'Select shown' : 'Select page'}
                     />
                   </th>
+                  {/* "Recorded", not "Paid": `paidAt` is when the entry
+                      landed, and for a skip no payment happened. The wider
+                      label is true of both kinds. */}
                   <th className="px-4 py-3 font-medium text-chill-text-muted">
-                    Paid
+                    Recorded
                   </th>
                   <th className="px-4 py-3 font-medium text-chill-text-muted">
                     Bill
@@ -375,9 +383,16 @@ function HistoryTableRow({
         {formatCycleDate(row.dueDate)}
       </td>
       <td className="px-4 py-3 text-right">
-        <span className="text-base font-semibold tracking-tight tabular-nums">
-          {formatCurrency(row.amountActual)}
-        </span>
+        {row.kind === 'SKIP' ? (
+          <div className="flex items-center justify-end gap-2">
+            <Badge>Skipped</Badge>
+            <span className="text-base text-chill-text-muted">—</span>
+          </div>
+        ) : (
+          <span className="text-base font-semibold tracking-tight tabular-nums">
+            {formatCurrency(row.amountActual)}
+          </span>
+        )}
       </td>
     </tr>
   );
@@ -416,13 +431,20 @@ function HistoryMobileCard({
             {row.billName}
           </Link>
           <p className="text-xs text-chill-text-muted mt-0.5">
-            Paid {formatPaidDate(row.paidAt)} · Cycle{' '}
-            {formatCycleDate(row.dueDate)}
+            {row.kind === 'SKIP' ? 'Skipped' : 'Paid'}{' '}
+            {formatPaidDate(row.paidAt)} · Cycle {formatCycleDate(row.dueDate)}
           </p>
         </div>
-        <span className="text-base font-semibold tracking-tight tabular-nums shrink-0">
-          {formatCurrency(row.amountActual)}
-        </span>
+        {row.kind === 'SKIP' ? (
+          <div className="flex items-center gap-2 shrink-0">
+            <Badge>Skipped</Badge>
+            <span className="text-base text-chill-text-muted">—</span>
+          </div>
+        ) : (
+          <span className="text-base font-semibold tracking-tight tabular-nums shrink-0">
+            {formatCurrency(row.amountActual)}
+          </span>
+        )}
       </div>
     </li>
   );

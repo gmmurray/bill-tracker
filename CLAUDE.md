@@ -2,7 +2,7 @@
 
 ## Project Overview
 
-**bill chill** is a personal bill-tracking app. The database is a lean historical ledger of payments — all bill state is derived on the fly from that ledger plus the bill blueprints. Detailed domain rules live in [docs/business-logic.md](docs/business-logic.md); consult it for cycle derivation, payment cycle logic, or pay-by dates.
+**bill chill** is a personal bill-tracking app. The database is a lean historical ledger of resolved cycles — all bill state is derived on the fly from that ledger plus the bill blueprints. Detailed domain rules live in [docs/business-logic.md](docs/business-logic.md); consult it for cycle derivation, payment cycle logic, or pay-by dates.
 
 **Stack:** TanStack React Start (SSR), TanStack Router (file-based), TanStack Query, Clerk auth, Drizzle ORM, Cloudflare D1 (SQLite), Cloudflare Workers, Tailwind CSS v4, Radix UI, Biome, TypeScript strict.
 
@@ -10,7 +10,7 @@
 
 ## Core Paradigm: Just-In-Time (JIT)
 
-`bill_instances` is **a historical ledger of payments only**. No future or pending rows. No background jobs, no nightly resets. Bill state is computed in memory from the ledger + blueprints + `today`.
+`bill_instances` is **a historical ledger of resolved cycles**. No future or pending rows. No background jobs, no nightly resets. Bill state is computed in memory from the ledger + blueprints + `today`.
 
 When a new month begins the "reset" is implicit — there's no instance for the new cycle yet, so the bill derives to `UPCOMING`. Never add stored state flags for cycles, pending payments, or "current period."
 
@@ -35,11 +35,14 @@ Three tables (see `src/db/schema.ts`):
 - `payScheduleId`: optional schedule assignment — a budgeting grouping, not a constraint. Bills can be paid ahead of `dueDayOfMonth`.
 - `isAutoPay`: informational only; auto-pay bills still need an instance recorded to count as paid
 
-**`bill_instances`** — A payment record. Created when the user marks a bill paid.
-- `dueDate`: the **normalized calendar date** for the cycle being paid (e.g. `2026-02-15`), not when the user clicked Pay
-- `amountActual`: amount actually paid, in **cents**
+**`bill_instances`** — A resolved cycle. Created when the user marks a bill paid *or* skips the cycle.
+- `dueDate`: the **normalized calendar date** for the cycle being resolved (e.g. `2026-02-15`), not when the user clicked Pay
+- `kind`: `'PAYMENT'` or `'SKIP'`. A row records *how* a cycle was finished — a skip is an irreducible user decision, not derived state, which is why it belongs here and not behind a flag elsewhere
+- `amountActual`: amount actually paid, in **cents**. Always `0` for a `SKIP`, which keeps every sum in the app correct without filtering on `kind`
 - `paidAt`: timestamp of the record
-- `UNIQUE(billId, dueDate)` prevents double-recording — server functions catch this and throw `ConflictError`
+- `UNIQUE(billId, dueDate)` prevents double-recording *and* guarantees one resolution per cycle — server functions catch this and throw `ConflictError`
+
+**`isPaid` vs `isResolved`:** on a derived `BillCycle`, `isPaid` means money moved and `isResolved` means the cycle is finished by either route. Use `isPaid` for dollar figures and `isResolved` for "is there anything left to do". Conflating them either resurfaces skips as owed or inflates settled totals.
 
 **Amounts are always integers in cents.** Divide by 100 for display. Never store floats.
 
@@ -100,7 +103,7 @@ This is a hard rule, not a preference. These surfaces previously each ran their 
 
 ## Reference Docs
 
-- **[docs/business-logic.md](docs/business-logic.md)** — domain rules (JIT, bill-cycle derivation, nearest-unpaid, ledger fetch window, auto-pay, orphans, double-payment, multi-device)
+- **[docs/business-logic.md](docs/business-logic.md)** — domain rules (JIT, bill-cycle derivation, nearest-unresolved, skipped cycles, ledger fetch window, auto-pay, orphans, double-payment, multi-device)
 - **[docs/pages/dashboard.md](docs/pages/dashboard.md)** — dashboard spec
 - **[docs/pages/actions.md](docs/pages/actions.md)** — global Bill Actions drawer spec
 - **[docs/pages/schedules.md](docs/pages/schedules.md)** — schedules pages spec

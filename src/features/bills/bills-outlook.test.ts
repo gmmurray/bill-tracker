@@ -49,10 +49,16 @@ function makeInstance(
     billId,
     dueDate,
     amountActual,
+    kind: 'PAYMENT',
     paidAt: '2026-01-01T00:00:00.000Z',
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
   };
+}
+
+/** A skip stores `amountActual = 0` — that convention is what keeps sums right. */
+function makeSkip(billId: string, dueDate: string): BillInstance {
+  return { ...makeInstance(billId, dueDate, 0), kind: 'SKIP' };
 }
 
 function instMap(
@@ -96,31 +102,31 @@ describe('computePayByDate', () => {
 describe('deriveCycleStatus', () => {
   it('reports PAID regardless of dates', () => {
     expect(
-      deriveCycleStatus('2026-08-01', '2026-07-15', '2026-08-20', true),
+      deriveCycleStatus('2026-08-01', '2026-07-15', '2026-08-20', 'PAYMENT'),
     ).toBe('PAID');
   });
 
   it('reports OVERDUE once the due date has passed', () => {
     expect(
-      deriveCycleStatus('2026-08-01', '2026-07-15', '2026-08-02', false),
+      deriveCycleStatus('2026-08-01', '2026-07-15', '2026-08-02', null),
     ).toBe('OVERDUE');
   });
 
   it('reports DUE_NOW between the pay-by date and the due date', () => {
     expect(
-      deriveCycleStatus('2026-09-01', '2026-08-15', '2026-08-20', false),
+      deriveCycleStatus('2026-09-01', '2026-08-15', '2026-08-20', null),
     ).toBe('DUE_NOW');
   });
 
   it('reports DUE_NOW on the pay-by date itself', () => {
     expect(
-      deriveCycleStatus('2026-09-01', '2026-08-15', '2026-08-15', false),
+      deriveCycleStatus('2026-09-01', '2026-08-15', '2026-08-15', null),
     ).toBe('DUE_NOW');
   });
 
   it('reports SCHEDULED before the pay-by date', () => {
     expect(
-      deriveCycleStatus('2026-09-01', '2026-08-15', '2026-08-14', false),
+      deriveCycleStatus('2026-09-01', '2026-08-15', '2026-08-14', null),
     ).toBe('SCHEDULED');
   });
 });
@@ -447,5 +453,104 @@ describe('date utilities', () => {
   it('toDateKey formats local calendar dates', () => {
     expect(toDateKey(new Date(2026, 0, 5))).toBe('2026-01-05');
     expect(toDateKey(new Date(2026, 11, 31))).toBe('2026-12-31');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Skipped cycles
+// ---------------------------------------------------------------------------
+
+describe('skipped cycles', () => {
+  const today = new Date(2026, 7, 20); // Aug 20 2026
+
+  it('does not resurface a skipped cycle as OVERDUE', () => {
+    // The regression this feature exists to prevent: the resolution has to
+    // outrank the calendar, or skipping an overdue bill accomplishes nothing.
+    const bill = makeBill({ id: 'b1', dueDayOfMonth: 1 });
+    const cycles = cyclesForBill(bill, [makeSkip('b1', '2026-08-01')], today);
+    const august = cycles.find(c => c.cycleDueDate === '2026-08-01');
+
+    expect(august?.status).toBe('SKIPPED');
+    expect(august?.bucket).toBe('THIS_MONTH');
+    expect(august?.daysLate).toBe(0);
+  });
+
+  it('marks a skipped cycle resolved but not paid', () => {
+    const bill = makeBill({ id: 'b1', dueDayOfMonth: 1 });
+    const [august] = cyclesForBill(bill, [makeSkip('b1', '2026-08-01')], today);
+
+    expect(august?.isResolved).toBe(true);
+    expect(august?.isPaid).toBe(false);
+    expect(august?.isSkipped).toBe(true);
+    expect(august?.amountCents).toBe(0);
+  });
+
+  it('excludes skips from owed and from settled cents', () => {
+    const bill = makeBill({ id: 'b1', dueDayOfMonth: 1 });
+    const outlook = buildBillOutlook(
+      [bill],
+      instMap([['b1', [makeSkip('b1', '2026-08-01')]]]),
+      today,
+    );
+
+    expect(outlook.owed.count).toBe(1); // September only
+    expect(outlook.settled.count).toBe(0);
+    expect(outlook.settled.cents).toBe(0);
+    expect(outlook.skipped.count).toBe(1);
+    expect(outlook.skipped.cents).toBe(0);
+  });
+
+  it('counts payments and skips separately in the same horizon', () => {
+    const bill = makeBill({ id: 'b1', dueDayOfMonth: 1 });
+    const outlook = buildBillOutlook(
+      [bill],
+      instMap([
+        [
+          'b1',
+          [makeSkip('b1', '2026-08-01'), makeInstance('b1', '2026-09-01')],
+        ],
+      ]),
+      today,
+    );
+
+    expect(outlook.settled).toEqual({ count: 1, cents: 10_000 });
+    expect(outlook.skipped).toEqual({ count: 1, cents: 0 });
+    expect(outlook.owed).toEqual({ count: 0, cents: 0 });
+  });
+
+  it('keeps a skipped cycle out of the attention summary', () => {
+    const bill = makeBill({ id: 'b1', dueDayOfMonth: 1 });
+    const outlook = buildBillOutlook(
+      [bill],
+      instMap([['b1', [makeSkip('b1', '2026-08-01')]]]),
+      today,
+    );
+
+    expect(summarizeAttention(outlook).tone).toBe('clear');
+  });
+
+  it('sinks skipped rows below owed ones within a bucket', () => {
+    const owedBill = makeBill({ id: 'owed', dueDayOfMonth: 25 });
+    const skippedBill = makeBill({ id: 'skipped', dueDayOfMonth: 24 });
+    const outlook = buildBillOutlook(
+      [owedBill, skippedBill],
+      instMap([['skipped', [makeSkip('skipped', '2026-08-24')]]]),
+      today,
+    );
+    const thisMonth = outlook.byBucket.THIS_MONTH;
+
+    // Skipped sorts last despite its earlier due date.
+    expect(thisMonth.map(c => c.bill.id)).toEqual(['owed', 'skipped']);
+  });
+
+  it('still emits the skipped cycle — nothing is filtered out', () => {
+    const bill = makeBill({ id: 'b1', dueDayOfMonth: 1 });
+    const outlook = buildBillOutlook(
+      [bill],
+      instMap([['b1', [makeSkip('b1', '2026-08-01')]]]),
+      today,
+    );
+
+    expect(outlook.cycles).toHaveLength(2);
   });
 });

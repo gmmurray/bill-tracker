@@ -79,7 +79,22 @@ export const billInstances = sqliteTable(
       .references(() => bills.id, { onDelete: 'cascade' }),
 
     dueDate: text('due_date').notNull(),
+    /**
+     * Zero for a `SKIP`. Zero is arithmetically correct for every sum in the
+     * app — a skipped cycle moved no money — so the money math stays right
+     * without any summing site having to filter on `kind`.
+     */
     amountActual: integer('amount_actual').notNull(),
+    /**
+     * How this cycle was resolved. `bill_instances` is a ledger of resolved
+     * cycles, not of payments only: a row says *this cycle is finished, and
+     * here is how*. `UNIQUE(bill_id, due_date)` below is what makes the two
+     * resolutions mutually exclusive — one row per cycle, one resolution
+     * per cycle.
+     */
+    kind: text('kind', { enum: ['PAYMENT', 'SKIP'] })
+      .notNull()
+      .default('PAYMENT'),
     paidAt: text('paid_at').notNull().default(isoNow),
     createdAt: text('created_at').default(isoNow).notNull(),
     updatedAt: text('updated_at')

@@ -12,7 +12,7 @@ import {
 import { Button } from '#/components/ui/button';
 import { Input } from '#/components/ui/input';
 import { Label } from '#/components/ui/label';
-import { computeNearestUnpaidDueDate } from '#/features/bills/bills-helpers';
+import { computeNearestUnresolvedDueDate } from '#/features/bills/bills-helpers';
 import type { Bill, BillInstance } from '#/features/bills/bills-model';
 import { useRecordBillPayment } from '#/features/bills/bills-queries';
 import { getErrorMessage } from '#/lib/utils';
@@ -53,7 +53,7 @@ export function PayBillDialog({ bill, instances, open, onOpenChange }: Props) {
 
   const targetDueDate = React.useMemo(
     () =>
-      computeNearestUnpaidDueDate(
+      computeNearestUnresolvedDueDate(
         bill.dueDayOfMonth,
         instances,
         new Date(),

@@ -4,7 +4,7 @@ import {
   clampDayToMonth,
   computeEligibleHistoricalCycles,
   computeExtendedHistoricalCycle,
-  computeNearestUnpaidDueDate,
+  computeNearestUnresolvedDueDate,
   formatCurrency,
   formatDueLabel,
   formatOrdinal,
@@ -12,13 +12,18 @@ import {
 } from '#/features/bills/bills-helpers';
 import type { BillInstance } from '#/features/bills/bills-model';
 
-function makeInstance(billId: string, dueDate: string): BillInstance {
+function makeInstance(
+  billId: string,
+  dueDate: string,
+  kind: BillInstance['kind'] = 'PAYMENT',
+): BillInstance {
   return {
     id: `inst-${dueDate}`,
     userId: 'user-1',
     billId,
     dueDate,
-    amountActual: 1000,
+    amountActual: kind === 'SKIP' ? 0 : 1000,
+    kind,
     paidAt: '2026-01-01T00:00:00.000Z',
     createdAt: '2026-01-01T00:00:00.000Z',
     updatedAt: '2026-01-01T00:00:00.000Z',
@@ -122,22 +127,22 @@ describe('clampDayToMonth', () => {
 });
 
 // ---------------------------------------------------------------------------
-// computeNearestUnpaidDueDate
+// computeNearestUnresolvedDueDate
 // ---------------------------------------------------------------------------
 
-describe('computeNearestUnpaidDueDate', () => {
+describe('computeNearestUnresolvedDueDate', () => {
   const BILL_ID = 'bill-1';
 
   it('returns clamped date in current month when no instances exist', () => {
     const today = new Date(2026, 5, 6); // June 6 2026
-    const result = computeNearestUnpaidDueDate(15, [], today);
+    const result = computeNearestUnresolvedDueDate(15, [], today);
     expect(result).toBe('2026-06-15');
   });
 
   it('returns next month when current month is already paid', () => {
     const today = new Date(2026, 5, 6); // June 6 2026
     const instances = [makeInstance(BILL_ID, '2026-06-15')];
-    const result = computeNearestUnpaidDueDate(15, instances, today);
+    const result = computeNearestUnresolvedDueDate(15, instances, today);
     expect(result).toBe('2026-07-15');
   });
 
@@ -147,33 +152,33 @@ describe('computeNearestUnpaidDueDate', () => {
       makeInstance(BILL_ID, '2026-06-15'),
       makeInstance(BILL_ID, '2026-07-15'),
     ];
-    const result = computeNearestUnpaidDueDate(15, instances, today);
+    const result = computeNearestUnresolvedDueDate(15, instances, today);
     expect(result).toBe('2026-08-15');
   });
 
   it('clamps due day 31 to Feb 28 in a non-leap year', () => {
     const today = new Date(2026, 1, 10); // Feb 10 2026
-    const result = computeNearestUnpaidDueDate(31, [], today);
+    const result = computeNearestUnresolvedDueDate(31, [], today);
     expect(result).toBe('2026-02-28');
   });
 
   it('returns March 31 when Feb (clamped to 28) is already paid', () => {
     const today = new Date(2026, 1, 10); // Feb 10 2026
     const instances = [makeInstance(BILL_ID, '2026-02-28')];
-    const result = computeNearestUnpaidDueDate(31, instances, today);
+    const result = computeNearestUnresolvedDueDate(31, instances, today);
     expect(result).toBe('2026-03-31');
   });
 
   it('clamps due day 29 to Feb 28 in a non-leap year', () => {
     const today = new Date(2023, 1, 10); // Feb 10 2023
-    const result = computeNearestUnpaidDueDate(29, [], today);
+    const result = computeNearestUnresolvedDueDate(29, [], today);
     expect(result).toBe('2023-02-28');
   });
 
   it('rolls over year boundary correctly', () => {
     const today = new Date(2026, 11, 6); // Dec 6 2026
     const instances = [makeInstance(BILL_ID, '2026-12-15')];
-    const result = computeNearestUnpaidDueDate(15, instances, today);
+    const result = computeNearestUnresolvedDueDate(15, instances, today);
     expect(result).toBe('2027-01-15');
   });
 
@@ -181,7 +186,7 @@ describe('computeNearestUnpaidDueDate', () => {
     // Bill created Jun 25, due 11. June 11 predates createdAt → should return July 11
     const today = new Date(2026, 5, 25);
     const createdAt = new Date(2026, 5, 25);
-    const result = computeNearestUnpaidDueDate(11, [], today, createdAt);
+    const result = computeNearestUnresolvedDueDate(11, [], today, createdAt);
     expect(result).toBe('2026-07-11');
   });
 
@@ -189,7 +194,7 @@ describe('computeNearestUnpaidDueDate', () => {
     // Bill created Jun 25, due 25. June 25 equals createdAt → not skipped, returned
     const today = new Date(2026, 5, 25);
     const createdAt = new Date(2026, 5, 25);
-    const result = computeNearestUnpaidDueDate(25, [], today, createdAt);
+    const result = computeNearestUnresolvedDueDate(25, [], today, createdAt);
     expect(result).toBe('2026-06-25');
   });
 
@@ -197,7 +202,7 @@ describe('computeNearestUnpaidDueDate', () => {
     // Bill created Jun 25, due 11. No instances. Skip June 11 → July 11
     const today = new Date(2026, 5, 25);
     const createdAt = new Date(2026, 5, 25);
-    const result = computeNearestUnpaidDueDate(11, [], today, createdAt);
+    const result = computeNearestUnresolvedDueDate(11, [], today, createdAt);
     expect(result).toBe('2026-07-11');
   });
 });
@@ -407,5 +412,49 @@ describe('assertCanonicalCycle', () => {
     expect(() => assertCanonicalCycle('not-a-date', 1, createdAt)).toThrow(
       /Invalid billing cycle date/,
     );
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Skips and the derivation walks
+// ---------------------------------------------------------------------------
+
+describe('skipped cycles occupy their slot', () => {
+  it('computeNearestUnresolvedDueDate walks past a skipped cycle', () => {
+    // A skip resolves its cycle, so the walk must step over it exactly as it
+    // steps over a payment — otherwise paying again would re-offer the cycle
+    // the user just declined.
+    const instances = [makeInstance('bill-1', '2026-08-15', 'SKIP')];
+    expect(
+      computeNearestUnresolvedDueDate(15, instances, new Date(2026, 7, 20)),
+    ).toBe('2026-09-15');
+  });
+
+  it('computeNearestUnresolvedDueDate steps over mixed resolutions', () => {
+    const instances = [
+      makeInstance('bill-1', '2026-08-15', 'SKIP'),
+      makeInstance('bill-1', '2026-09-15'),
+    ];
+    expect(
+      computeNearestUnresolvedDueDate(15, instances, new Date(2026, 7, 20)),
+    ).toBe('2026-10-15');
+  });
+
+  it('computeEligibleHistoricalCycles omits skipped cycles', () => {
+    const instances = [makeInstance('bill-1', '2026-07-15', 'SKIP')];
+    const eligible = computeEligibleHistoricalCycles(
+      15,
+      instances,
+      new Date(2026, 7, 20),
+      new Date(2026, 5, 1),
+    );
+
+    expect(eligible).not.toContain('2026-07-15');
+    expect(eligible).toEqual(['2026-06-15', '2026-08-15']);
+  });
+
+  it('computeExtendedHistoricalCycle counts a skip as history', () => {
+    const instances = [makeInstance('bill-1', '2026-08-15', 'SKIP')];
+    expect(computeExtendedHistoricalCycle(15, instances)).toBe('2026-07-15');
   });
 });

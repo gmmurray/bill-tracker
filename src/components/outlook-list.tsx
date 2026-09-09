@@ -11,6 +11,7 @@ import {
   BUCKET_ORDER,
   type OutlookBucket,
 } from '#/features/bills/bills-outlook';
+import { useUnskipCycle } from '#/features/bills/bills-queries';
 import { cn } from '#/lib/utils';
 
 function shortDate(isoDate: string) {
@@ -34,6 +35,8 @@ export function describeTiming(cycle: BillCycle): string {
   switch (cycle.status) {
     case 'PAID':
       return `Settled for ${due}`;
+    case 'SKIPPED':
+      return `Skipped for ${due}`;
     case 'OVERDUE':
       return `Due ${due} · ${cycle.daysLate} day${cycle.daysLate === 1 ? '' : 's'} late`;
     case 'DUE_NOW':
@@ -48,6 +51,7 @@ const statusAccent: Record<BillCycle['status'], string> = {
   DUE_NOW: 'border-l-4 border-l-chill-amber',
   SCHEDULED: 'border-l-4 border-l-transparent',
   PAID: 'border-l-4 border-l-transparent',
+  SKIPPED: 'border-l-4 border-l-transparent',
 };
 
 export function CycleRow({
@@ -59,12 +63,16 @@ export function CycleRow({
   onPay: (cycle: BillCycle) => void;
   from?: 'dashboard' | 'history';
 }) {
+  // Called directly rather than threaded down as a prop, following the
+  // precedent of `LedgerRow` and its delete mutation.
+  const unskip = useUnskipCycle();
+
   return (
     <li
       className={cn(
         'flex items-center gap-3 pl-3 pr-4 py-3 border-b border-chill-border last:border-0',
         statusAccent[cycle.status],
-        cycle.isPaid && 'bg-chill-bg/60',
+        cycle.isResolved && 'bg-chill-bg/60',
       )}
     >
       <div className="flex-1 min-w-0">
@@ -75,9 +83,12 @@ export function CycleRow({
             search={{ edit: false, page: 1, from }}
             className={cn(
               'text-sm font-medium truncate',
-              cycle.isPaid
-                ? 'line-through text-chill-text-muted hover:[text-decoration-line:underline_line-through]'
-                : 'text-chill-text hover:underline',
+              // Strikethrough is the *settled* treatment — it reads as "money
+              // moved". A skipped row is muted but not struck through.
+              cycle.isPaid &&
+                'line-through text-chill-text-muted hover:[text-decoration-line:underline_line-through]',
+              cycle.isSkipped && 'text-chill-text-muted hover:underline',
+              !cycle.isResolved && 'text-chill-text hover:underline',
             )}
           >
             {cycle.bill.name}
@@ -100,18 +111,37 @@ export function CycleRow({
       <span
         className={cn(
           'text-base tabular-nums tracking-tight shrink-0',
-          cycle.isPaid
+          cycle.isResolved
             ? 'text-chill-text-muted font-medium'
             : 'text-chill-text font-semibold',
         )}
       >
-        {formatCurrency(cycle.amountCents)}
+        {/* An em-dash, not `$0.00` (which implies a zero-dollar payment) and
+            not the expected amount (which implies it is still owed). */}
+        {cycle.isSkipped ? '—' : formatCurrency(cycle.amountCents)}
       </span>
 
+      {/* A skipped row carries no `Skipped` badge here — the timing line and
+          the em-dash already state it twice. The slot goes to the one thing
+          the row can't otherwise offer: the way back. */}
       <div className="shrink-0 w-24 flex justify-end">
-        {cycle.isPaid ? (
-          <Badge variant="teal">Paid</Badge>
-        ) : (
+        {cycle.isPaid && <Badge variant="teal">Paid</Badge>}
+        {cycle.isSkipped && (
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={unskip.isPending}
+            onClick={() =>
+              unskip.mutate({
+                instanceId: cycle.instance!.id,
+                billId: cycle.bill.id,
+              })
+            }
+          >
+            {unskip.isPending ? 'Undoing...' : 'Unskip'}
+          </Button>
+        )}
+        {!cycle.isResolved && (
           <Button variant="pay" size="sm" onClick={() => onPay(cycle)}>
             Mark Paid
           </Button>
@@ -144,10 +174,13 @@ export function BucketSection({
   onPay: (cycle: BillCycle) => void;
   from?: 'dashboard' | 'history';
 }) {
-  const owed = cycles.filter(c => !c.isPaid);
+  const owed = cycles.filter(c => !c.isResolved);
+  // Settled cents stays on `isPaid` — a skip moved no money.
   const settledCents = cycles
     .filter(c => c.isPaid)
     .reduce((sum, c) => sum + c.amountCents, 0);
+  const settledCount = cycles.filter(c => c.isPaid).length;
+  const skippedCount = cycles.filter(c => c.isSkipped).length;
   const owedCents = owed.reduce((sum, c) => sum + c.amountCents, 0);
   const fullySettled = cycles.length > 0 && owed.length === 0;
 
@@ -197,8 +230,16 @@ export function BucketSection({
           </Badge>
         )}
         <span className="ml-auto text-sm text-chill-text-muted tabular-nums">
+          {/* A collapsed section's header is all that's left of its rows, so
+              it has to account for every one of them — including the skips,
+              which contribute no dollars to the figure beside them. */}
           {fullySettled
-            ? `${cycles.length} settled · ${formatCurrency(settledCents)}`
+            ? [
+                `${settledCount} settled · ${formatCurrency(settledCents)}`,
+                skippedCount > 0 ? `${skippedCount} skipped` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')
             : formatCurrency(owedCents)}
         </span>
       </button>

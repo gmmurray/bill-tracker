@@ -43,7 +43,9 @@ Both flip `?actions=true` via `navigate({ search: prev => ({ ...prev, actions: t
 
 ## Pay action
 
-The shared Pay Cycle Dialog. See [dashboard.md](dashboard.md#pay-cycle-dialog).
+The shared Cycle Resolution Dialog. See [dashboard.md](dashboard.md#cycle-resolution-dialog).
+
+Skipping and unskipping work here exactly as they do on the dashboard, for the same reason everything else does: the drawer renders the same rows from the same derivation. There is nothing skip-specific in this file to maintain.
 
 The drawer does not close on payment — users batch-process several at once.
 
