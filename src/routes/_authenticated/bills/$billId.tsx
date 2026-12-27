@@ -372,7 +372,7 @@ function BlueprintSection({
 
       {isEditing ? (
         <form id="edit-bill-form" onSubmit={handleSubmit(onSubmit)}>
-          <CardBody className="px-6 py-5 grid grid-cols-2 gap-x-6 gap-y-4">
+          <CardBody className="px-6 py-5 grid sm:grid-cols-2 gap-x-6 gap-y-4">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="bill-name">Name</Label>
               <Input
@@ -520,7 +520,7 @@ function BlueprintSection({
               </p>
             </div>
 
-            <div className="flex flex-col gap-1.5 col-span-2">
+            <div className="flex flex-col gap-1.5 sm:col-span-2">
               <Label htmlFor="bill-notes">Notes</Label>
               <textarea
                 id="bill-notes"
