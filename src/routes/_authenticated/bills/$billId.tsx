@@ -527,7 +527,7 @@ function BlueprintSection({
                 maxLength={500}
                 rows={3}
                 className={cn(
-                  'w-full rounded border border-chill-border bg-chill-surface px-3 py-2 text-sm text-chill-text',
+                  'w-full rounded border border-chill-border bg-chill-surface px-3 py-2 text-sm pointer-coarse:text-base text-chill-text',
                   'placeholder:text-chill-text-muted resize-none',
                   'focus:outline-none focus:ring-2 focus:ring-chill-teal focus:border-transparent',
                 )}
