@@ -27,7 +27,7 @@ All state is derived in memory by `buildBillOutlook` (see [../business-logic.md]
 ### Stat cards (two, half-width)
 
 - **Owed now** — `OVERDUE + DUE_NOW` totals, in dollars and bill count. Reads `"Nothing due"` when clear; this is the page's only persistent all-clear signal, since the banner hides itself when there's nothing to report. Takes `chill-peach` styling when anything is overdue.
-- **Settled this month** — dollars settled, `n/m` cycle count, and a `chill-teal` progress bar over the month's total. Scoped to cycles whose `cycleDueDate` falls in the current calendar month, derived from the same cycle list the sections render.
+- **Settled this month** — dollars settled, `n/m` cycle count, and a `chill-teal` progress bar over the month's total. Scoped to cycles whose `dueDate` falls in the current calendar month, derived from the same cycle list the sections render.
   - The `n/m` count and the bar are **resolved** cycles (paid + skipped) — the card answers *how far through the month am I*, and a skipped cycle is done. The dollar figure is **payments only**. When any month cycle is skipped, the count line appends ` · {k} skipped`.
   - The `of $X` denominator shrinks by a skipped bill's expected amount, because a skip contributes `amountCents = 0`. That is correct rather than a bug: it is money you are no longer going to pay this month.
 
@@ -62,6 +62,8 @@ The timing line always names the actual cycle date:
 | `OVERDUE` | `Due {due} · {n} days late` |
 | `DUE_NOW` / `SCHEDULED` | `Pay date {payBy} · due {due}`, or `Due {due}` when unscheduled |
 
+When a cycle's [due date was moved](../business-logic.md#moved-due-dates), `{due}` is the new date and ` · moved from {original}` follows it, with the reason on its own line. Settled and skipped rows name the original cycle, followed by ` · moved to {new}`.
+
 The action slot holds `Mark Paid` when unresolved, a `Paid` badge when settled, and `Unskip` when skipped.
 
 **A skipped row carries no `Skipped` badge here.** The timing line and the em-dash in the amount column already state it twice; the slot is better spent on the one thing the row cannot otherwise offer — the way back. (The History table and the bill detail ledger *do* show the badge: neither has a timing line to carry the state.)
@@ -88,6 +90,8 @@ The dialog resolves **the cycle from the row that opened it**, passing `dueDate`
 
 **`Skip cycle` acts immediately, with no nested confirm.** The user is already inside a dialog naming the cycle, no money moves, and the resulting row offers `Unskip` in the same place.
 
+**`Move due date`** sits under the cycle date and swaps the dialog to a small form: new date, optional reason, and `Restore original` when the cycle was already moved. It lives here for the same reason skip does.
+
 Conflicts (`UNIQUE(billId, dueDate)`) surface inline; the dialog stays open. The message is worded by kind, so trying to pay a cycle another device skipped reads *"This cycle is marked skipped."*
 
 Resolving a cycle outside the horizon still goes through **Log Historical Payment** on the bill detail page, which has its own `Skip cycle` action.
@@ -106,6 +110,7 @@ All read through `BillOutlookProvider`, which owns the single derivation shared 
 | `useRecordBillPayment()` | Cycle resolution dialog |
 | `useSkipBillCycle()` | Cycle resolution dialog |
 | `useUnskipCycle()` | Row-level `Unskip` |
+| `useChangeDueDate()` / `useResetDueDate()` | Move or restore a cycle's due date |
 
 The route loader pre-warms all three queries.
 

@@ -1,10 +1,11 @@
 import { createInsertSchema } from 'drizzle-zod';
 import { z } from 'zod';
-import { type billInstances, bills } from '#/db/schema';
+import { type billInstances, bills, type dueDateChanges } from '#/db/schema';
 import type { BillCategory } from './bills-constants';
 
 export type Bill = typeof bills.$inferSelect;
 export type BillInstance = typeof billInstances.$inferSelect;
+export type DueDateChange = typeof dueDateChanges.$inferSelect;
 
 export type PaymentHistoryRow = BillInstance & {
   billName: string;
@@ -17,6 +18,7 @@ export type BillWithSchedule = Bill & {
   schedulePayDate: number | null;
   scheduleIsActive: boolean | null;
   isOrphaned: boolean;
+  dueDateChanges: DueDateChange[];
 };
 
 export type BillDetail = BillWithSchedule & {
@@ -108,6 +110,23 @@ export const skipBillCycleSchema = z.object({
 });
 
 export type SkipBillCycleInput = z.infer<typeof skipBillCycleSchema>;
+
+export const changeDueDateSchema = z.object({
+  billId: z.uuid(),
+  /** The cycle's regular due date, not the date it currently shows. */
+  cycleDueDate: z.iso.date(),
+  newDueDate: z.iso.date(),
+  reason: z.string().trim().max(200).nullable(),
+});
+
+export type ChangeDueDateInput = z.infer<typeof changeDueDateSchema>;
+
+export const resetDueDateSchema = changeDueDateSchema.pick({
+  billId: true,
+  cycleDueDate: true,
+});
+
+export type ResetDueDateInput = z.infer<typeof resetDueDateSchema>;
 
 export const updateBillInstanceSchema = z.object({
   instanceId: z.uuid(),

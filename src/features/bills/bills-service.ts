@@ -12,11 +12,17 @@ import {
   sql,
 } from 'drizzle-orm';
 import { type Database, getDb } from '#/db/client';
-import { billInstances, bills, paySchedules } from '#/db/schema';
+import {
+  billInstances,
+  bills,
+  dueDateChanges,
+  paySchedules,
+} from '#/db/schema';
 import { getAuthUserId, requireAuth } from '#/features/auth/auth-service';
 import { ConflictError, NotFoundError } from '#/lib/errors';
 import {
   assertCanonicalCycle,
+  assertValidNewDueDate,
   computeNearestUnresolvedDueDate,
 } from './bills-helpers';
 import {
@@ -24,13 +30,16 @@ import {
   type BillInstance,
   billIdSchema,
   bulkAssignBillsSchema,
+  changeDueDateSchema,
   createBillSchema,
+  type DueDateChange,
   getBillDetailSchema,
   instanceIdSchema,
   listBillsSchema,
   listPaymentHistorySchema,
   logHistoricalPaymentSchema,
   recordBillPaymentSchema,
+  resetDueDateSchema,
   skipBillCycleSchema,
   updateBillInstanceSchema,
   updateBillSchema,
@@ -77,6 +86,16 @@ async function getBillInstancesByBillId(
   return { instances, total: countResult[0]?.total ?? 0 };
 }
 
+function getDueDateChangesByBillId(
+  db: Database,
+  billId: string,
+): Promise<DueDateChange[]> {
+  return db
+    .select()
+    .from(dueDateChanges)
+    .where(eq(dueDateChanges.billId, billId));
+}
+
 export const listBills = createServerFn({ method: 'GET' })
   .validator(listBillsSchema)
   .handler(async ({ data }) => {
@@ -98,7 +117,7 @@ export const listBills = createServerFn({ method: 'GET' })
       conditions.push(eq(bills.isAutoPay, false));
     }
 
-    const rows = await db
+    const billsQuery = db
       .select({
         ...getTableColumns(bills),
         scheduleName: paySchedules.name,
@@ -110,8 +129,23 @@ export const listBills = createServerFn({ method: 'GET' })
       .where(and(...conditions))
       .orderBy(asc(bills.dueDayOfMonth));
 
+    const [rows, changes] = await Promise.all([
+      billsQuery,
+      db.select().from(dueDateChanges).where(eq(dueDateChanges.userId, userId)),
+    ]);
+
+    // Changes travel with the bill rather than as their own query, so no
+    // surface can derive a cycle before it knows the due date was moved.
+    const changesByBillId = new Map<string, DueDateChange[]>();
+    for (const change of changes) {
+      const existing = changesByBillId.get(change.billId);
+      if (existing) existing.push(change);
+      else changesByBillId.set(change.billId, [change]);
+    }
+
     return rows.map(row => ({
       ...row,
+      dueDateChanges: changesByBillId.get(row.id) ?? [],
       isOrphaned: row.payScheduleId !== null && row.scheduleIsActive === false,
     }));
   });
@@ -128,7 +162,7 @@ export const getBillDetail = createServerFn({ method: 'GET' })
 
     const page = data.page ?? 1;
     const pageSize = data.pageSize ?? 20;
-    const [{ instances, total }, scheduleRows, allDueDateRows] =
+    const [{ instances, total }, scheduleRows, allDueDateRows, changes] =
       await Promise.all([
         getBillInstancesByBillId(db, data.billId, page, pageSize),
         bill.payScheduleId
@@ -141,6 +175,7 @@ export const getBillDetail = createServerFn({ method: 'GET' })
           .select({ dueDate: billInstances.dueDate })
           .from(billInstances)
           .where(eq(billInstances.billId, data.billId)),
+        getDueDateChangesByBillId(db, data.billId),
       ]);
 
     const schedule = scheduleRows[0] ?? null;
@@ -151,6 +186,7 @@ export const getBillDetail = createServerFn({ method: 'GET' })
       schedulePayDate: schedule?.payDate ?? null,
       scheduleIsActive: schedule?.isActive ?? null,
       isOrphaned: bill.payScheduleId !== null && schedule?.isActive === false,
+      dueDateChanges: changes,
       instances,
       instancesTotal: total,
       allInstanceDueDates: allDueDateRows.map(r => r.dueDate),
@@ -259,8 +295,13 @@ export const restoreBill = createServerFn({ method: 'POST' })
   });
 
 /**
- * The ledger window the client derives state from: previous, current, and next
- * month.
+ * The ledger window the client derives state from: the two previous months, the
+ * current one, and the next.
+ *
+ * A cycle whose due date moved can stay on the dashboard into the month after
+ * its own, so the previous month is part of what gets derived. The month before
+ * that is slack: this window uses the server's clock, which can roll into a new
+ * month hours before the user's does.
  *
  * Next month is not optional. Pay-ahead writes instances with future `dueDate`s
  * (settling September's cycle during the August session), and every client-side
@@ -275,7 +316,7 @@ export const listRecentInstances = createServerFn({
   const db = getDb();
 
   const now = new Date();
-  const monthPrefixes = [-1, 0, 1].map(offset => {
+  const monthPrefixes = [-2, -1, 0, 1].map(offset => {
     const zero = now.getFullYear() * 12 + now.getMonth() + offset;
     const year = Math.floor(zero / 12);
     const month = (zero % 12) + 1;
@@ -312,16 +353,20 @@ export const recordBillPayment = createServerFn({ method: 'POST' })
       assertCanonicalCycle(data.dueDate, bill.dueDayOfMonth, bill.createdAt);
       dueDate = data.dueDate;
     } else {
-      const existingInstances = await db
-        .select()
-        .from(billInstances)
-        .where(eq(billInstances.billId, data.billId));
+      const [existingInstances, changes] = await Promise.all([
+        db
+          .select()
+          .from(billInstances)
+          .where(eq(billInstances.billId, data.billId)),
+        getDueDateChangesByBillId(db, data.billId),
+      ]);
 
       dueDate = computeNearestUnresolvedDueDate(
         bill.dueDayOfMonth,
         existingInstances,
         new Date(),
         new Date(bill.createdAt),
+        changes,
       );
     }
 
@@ -441,6 +486,82 @@ export const unskipCycle = createServerFn({ method: 'POST' })
     if (deleted.length === 0) {
       throw new NotFoundError('Skipped cycle not found');
     }
+  });
+
+/**
+ * Moves one cycle's due date. The bill's regular due day, the cycle's identity
+ * in the ledger, and every other cycle are untouched.
+ */
+export const changeDueDate = createServerFn({ method: 'POST' })
+  .validator(changeDueDateSchema)
+  .handler(async ({ data }) => {
+    const { userId } = await requireAuth({ data: {} });
+    const db = getDb();
+
+    const bill = await getBillById(db, userId, data.billId);
+    if (!bill) throw new NotFoundError('Bill not found');
+
+    assertCanonicalCycle(data.cycleDueDate, bill.dueDayOfMonth, bill.createdAt);
+    assertValidNewDueDate(
+      data.newDueDate,
+      data.cycleDueDate,
+      bill.dueDayOfMonth,
+    );
+
+    const [resolved] = await db
+      .select({ id: billInstances.id })
+      .from(billInstances)
+      .where(
+        and(
+          eq(billInstances.billId, data.billId),
+          eq(billInstances.dueDate, data.cycleDueDate),
+        ),
+      );
+    if (resolved) {
+      throw new ConflictError('This cycle is already paid or skipped');
+    }
+
+    const reason = data.reason || null;
+    const [saved] = await db
+      .insert(dueDateChanges)
+      .values({
+        id: crypto.randomUUID(),
+        userId,
+        billId: data.billId,
+        cycleDueDate: data.cycleDueDate,
+        newDueDate: data.newDueDate,
+        reason,
+      })
+      .onConflictDoUpdate({
+        target: [dueDateChanges.billId, dueDateChanges.cycleDueDate],
+        set: {
+          newDueDate: data.newDueDate,
+          reason,
+          updatedAt: new Date().toISOString(),
+        },
+      })
+      .returning();
+
+    if (!saved) throw new Error('Failed to save due date change');
+    return saved;
+  });
+
+/** Returns a cycle to its regular due date. Safe to repeat. */
+export const resetDueDate = createServerFn({ method: 'POST' })
+  .validator(resetDueDateSchema)
+  .handler(async ({ data }) => {
+    const { userId } = await requireAuth({ data: {} });
+    const db = getDb();
+
+    await db
+      .delete(dueDateChanges)
+      .where(
+        and(
+          eq(dueDateChanges.billId, data.billId),
+          eq(dueDateChanges.cycleDueDate, data.cycleDueDate),
+          eq(dueDateChanges.userId, userId),
+        ),
+      );
   });
 
 export const updateBillInstance = createServerFn({ method: 'POST' })

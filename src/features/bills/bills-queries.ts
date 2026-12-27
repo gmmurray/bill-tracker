@@ -11,14 +11,17 @@ import type {
   BillListFilters,
   BillWithSchedule,
   BulkAssignBillsInput,
+  ChangeDueDateInput,
   CreateBillInput,
   LogHistoricalPaymentInput,
+  ResetDueDateInput,
   SkipBillCycleInput,
   UpdateBillInput,
 } from './bills-model';
 import {
   archiveBill,
   bulkAssignBills,
+  changeDueDate,
   createBill,
   deleteBill,
   deleteBillInstance,
@@ -30,6 +33,7 @@ import {
   listRecentInstances,
   logHistoricalPayment,
   recordBillPayment,
+  resetDueDate,
   restoreBill,
   skipBillCycle,
   unskipCycle,
@@ -259,6 +263,46 @@ export function useUnskipCycle() {
     },
     onError: err => {
       toast.error(getErrorMessage(err, 'Failed to remove skip'));
+    },
+  });
+}
+
+/**
+ * Due date changes are embedded in the bill lists and detail, so those are the
+ * only caches to refresh. No ledger row is written.
+ */
+function invalidateDueDates(
+  queryClient: ReturnType<typeof useQueryClient>,
+  billId: string,
+) {
+  queryClient.invalidateQueries({ queryKey: billKeys.lists() });
+  queryClient.invalidateQueries({ queryKey: billKeys.detail(billId) });
+}
+
+export function useChangeDueDate() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ChangeDueDateInput) => changeDueDate({ data: input }),
+    onSuccess: (_data, variables) => {
+      toast.success('Due date moved');
+      invalidateDueDates(queryClient, variables.billId);
+    },
+    onError: err => {
+      toast.error(getErrorMessage(err, 'Failed to move due date'));
+    },
+  });
+}
+
+export function useResetDueDate() {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (input: ResetDueDateInput) => resetDueDate({ data: input }),
+    onSuccess: (_data, variables) => {
+      toast.success('Original due date restored');
+      invalidateDueDates(queryClient, variables.billId);
+    },
+    onError: err => {
+      toast.error(getErrorMessage(err, 'Failed to restore due date'));
     },
   });
 }

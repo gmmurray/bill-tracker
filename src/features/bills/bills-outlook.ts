@@ -3,10 +3,13 @@
  *
  * One rule, applied per bill, with no global selection step:
  *
- *   cycleDueDate — a calendar occurrence of `dueDayOfMonth` (clamped)
+ *   cycleDueDate — a calendar occurrence of `dueDayOfMonth` (clamped). This is
+ *                  the cycle's identity, and what the ledger records
+ *   dueDate      — when it is actually due: `cycleDueDate` unless the user
+ *                  moved this one cycle
  *   payByDate    — the latest occurrence of the bill's schedule `payDate`
- *                  at or before `cycleDueDate`, or `cycleDueDate` if the bill
- *                  has no active schedule
+ *                  at or before `dueDate`, or `dueDate` if the bill has no
+ *                  active schedule or the due date was moved
  *   status       — `today` compared against those two dates
  *
  * The unit is a **bill-cycle**, not a bill. Each bill contributes one row per
@@ -27,6 +30,7 @@ import { clampDayToMonth } from '#/features/bills/bills-helpers';
 import type {
   BillInstance,
   BillWithSchedule,
+  DueDateChange,
 } from '#/features/bills/bills-model';
 
 /** Where a cycle stands. Ordered by urgency. */
@@ -47,9 +51,15 @@ export type BillCycle = {
   /** Stable list key. A bill+cycle pair is unique by construction. */
   key: string;
   bill: BillWithSchedule;
-  /** ISO date of the vendor deadline for this cycle. */
+  /**
+   * ISO date of the regular vendor deadline. Identifies the cycle, so always
+   * use this one when recording against the ledger.
+   */
   cycleDueDate: string;
-  /** ISO date the user intends to settle it. Equals `cycleDueDate` when unscheduled. */
+  /** ISO date this cycle is actually due. Differs only when `dueDateChange` is set. */
+  dueDate: string;
+  dueDateChange: DueDateChange | null;
+  /** ISO date the user intends to settle it. Equals `dueDate` when unscheduled. */
   payByDate: string;
   status: OutlookStatus;
   bucket: OutlookBucket;
@@ -72,7 +82,7 @@ export type BillCycle = {
    * without a branch — which is what keeps every downstream sum correct.
    */
   amountCents: number;
-  /** Days past `cycleDueDate`. Zero unless `status` is `OVERDUE`. */
+  /** Days past `dueDate`. Zero unless `status` is `OVERDUE`. */
   daysLate: number;
 };
 
@@ -180,21 +190,21 @@ export function computePayByDate(
  * as `OVERDUE`, or the skip accomplishes nothing.
  */
 export function deriveCycleStatus(
-  cycleDueDate: string,
+  dueDate: string,
   payByDate: string,
   todayKey: string,
   resolution: CycleResolution,
 ): OutlookStatus {
   if (resolution === 'SKIP') return 'SKIPPED';
   if (resolution === 'PAYMENT') return 'PAID';
-  if (todayKey > cycleDueDate) return 'OVERDUE';
+  if (todayKey > dueDate) return 'OVERDUE';
   if (todayKey >= payByDate) return 'DUE_NOW';
   return 'SCHEDULED';
 }
 
 function bucketFor(
   status: OutlookStatus,
-  cycleDueDate: string,
+  dueDate: string,
   todayYear: number,
   todayMonth: number,
 ): OutlookBucket {
@@ -205,7 +215,7 @@ function bucketFor(
   // load-bearing rather than incidental: it is what keeps `THIS_MONTH` and
   // `NEXT_MONTH` free of anything actionable, which is the property that lets
   // the UI collapse them by default without hiding work.
-  const [year, month] = cycleDueDate.split('-').map(Number) as [number, number];
+  const [year, month] = dueDate.split('-').map(Number) as [number, number];
   return year === todayYear && month === todayMonth
     ? 'THIS_MONTH'
     : 'NEXT_MONTH';
@@ -227,6 +237,10 @@ export function effectivePayDate(bill: BillWithSchedule): number | null {
  * Cycles for one bill inside the horizon: this month's occurrence and next
  * month's. Cycles that predate `bill.createdAt` are skipped — the bill didn't
  * exist then, so it isn't owed for them.
+ *
+ * Last month's cycle joins them when its due date was moved into this month or
+ * later. Without that, an extended bill would vanish at the month rollover
+ * while still owed.
  */
 export function cyclesForBill(
   bill: BillWithSchedule,
@@ -243,38 +257,52 @@ export function cyclesForBill(
   const payDate = effectivePayDate(bill);
   const instanceByDueDate = new Map(instances.map(i => [i.dueDate, i]));
 
+  const changeByCycle = new Map(
+    bill.dueDateChanges.map(c => [c.cycleDueDate, c]),
+  );
+  const monthStart = toIsoDate(todayYear, todayMonth, 1);
+
   const result: BillCycle[] = [];
 
-  for (const offset of [0, 1]) {
+  for (const offset of [-1, 0, 1]) {
     const { year, month } = addMonths(todayYear, todayMonth, offset);
     const day = clampDayToMonth(bill.dueDayOfMonth, year, month);
     const cycleDueDate = toIsoDate(year, month, day);
 
     if (cycleDueDate < createdKey) continue;
 
+    const dueDateChange = changeByCycle.get(cycleDueDate) ?? null;
+    const dueDate = dueDateChange?.newDueDate ?? cycleDueDate;
+    if (dueDate < monthStart) {
+      // Only last month's cycle can land here.
+      continue;
+    }
+
     const instance = instanceByDueDate.get(cycleDueDate) ?? null;
     const resolution: CycleResolution = instance?.kind ?? null;
-    const payByDate = computePayByDate(cycleDueDate, payDate);
-    const status = deriveCycleStatus(
-      cycleDueDate,
-      payByDate,
-      todayKey,
-      resolution,
-    );
+    // A moved date is one the user chose for this bill, so it stands in for the
+    // schedule. Deriving a pay date from it could ask for payment before the
+    // extension even starts.
+    const payByDate = dueDateChange
+      ? dueDate
+      : computePayByDate(cycleDueDate, payDate);
+    const status = deriveCycleStatus(dueDate, payByDate, todayKey, resolution);
 
     result.push({
       key: `${bill.id}:${cycleDueDate}`,
       bill,
       cycleDueDate,
+      dueDate,
+      dueDateChange,
       payByDate,
       status,
-      bucket: bucketFor(status, cycleDueDate, todayYear, todayMonth),
+      bucket: bucketFor(status, dueDate, todayYear, todayMonth),
       isPaid: resolution === 'PAYMENT',
       isSkipped: resolution === 'SKIP',
       isResolved: instance !== null,
       instance,
       amountCents: instance?.amountActual ?? bill.amountExpected,
-      daysLate: status === 'OVERDUE' ? daysBetween(cycleDueDate, todayKey) : 0,
+      daysLate: status === 'OVERDUE' ? daysBetween(dueDate, todayKey) : 0,
     });
   }
 
@@ -294,14 +322,14 @@ function compareCycles(a: BillCycle, b: BillCycle): number {
     return BUCKET_ORDER.indexOf(a.bucket) - BUCKET_ORDER.indexOf(b.bucket);
   }
   // Overdue reads worst-first; everything else reads soonest-first.
-  if (a.bucket === 'OVERDUE' && a.cycleDueDate !== b.cycleDueDate) {
-    return a.cycleDueDate < b.cycleDueDate ? -1 : 1;
+  if (a.bucket === 'OVERDUE' && a.dueDate !== b.dueDate) {
+    return a.dueDate < b.dueDate ? -1 : 1;
   }
   // Resolved rows sink, whether they were paid or skipped.
   if (a.isResolved !== b.isResolved) return a.isResolved ? 1 : -1;
   if (a.payByDate !== b.payByDate) return a.payByDate < b.payByDate ? -1 : 1;
-  if (a.cycleDueDate !== b.cycleDueDate) {
-    return a.cycleDueDate < b.cycleDueDate ? -1 : 1;
+  if (a.dueDate !== b.dueDate) {
+    return a.dueDate < b.dueDate ? -1 : 1;
   }
   if (STATUS_RANK[a.status] !== STATUS_RANK[b.status]) {
     return STATUS_RANK[a.status] - STATUS_RANK[b.status];

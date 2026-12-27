@@ -48,7 +48,7 @@ function DashboardPage() {
   // number at the top always accounts for exactly the rows below it.
   const monthPrefix = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-`;
   const monthCycles = outlook.cycles.filter(c =>
-    c.cycleDueDate.startsWith(monthPrefix),
+    c.dueDate.startsWith(monthPrefix),
   );
   // Two different questions, so two different sets. "How far through the
   // month am I" counts a skipped cycle as done; "how much have I paid" must

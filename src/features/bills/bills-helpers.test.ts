@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   assertCanonicalCycle,
+  assertValidNewDueDate,
   clampDayToMonth,
   computeEligibleHistoricalCycles,
   computeExtendedHistoricalCycle,
@@ -9,8 +10,9 @@ import {
   formatDueLabel,
   formatOrdinal,
   msUntilNextMidnight,
+  newDueDateBounds,
 } from '#/features/bills/bills-helpers';
-import type { BillInstance } from '#/features/bills/bills-model';
+import type { BillInstance, DueDateChange } from '#/features/bills/bills-model';
 
 function makeInstance(
   billId: string,
@@ -456,5 +458,66 @@ describe('skipped cycles occupy their slot', () => {
   it('computeExtendedHistoricalCycle counts a skip as history', () => {
     const instances = [makeInstance('bill-1', '2026-08-15', 'SKIP')];
     expect(computeExtendedHistoricalCycle(15, instances)).toBe('2026-07-15');
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Moved due dates
+// ---------------------------------------------------------------------------
+
+describe('newDueDateBounds', () => {
+  it('runs from the day after to the day before the next due date', () => {
+    expect(newDueDateBounds('2027-01-01', 1)).toEqual({
+      min: '2027-01-02',
+      max: '2027-01-31',
+    });
+  });
+
+  it('crosses the year and clamps to short months', () => {
+    expect(newDueDateBounds('2026-12-15', 15)).toEqual({
+      min: '2026-12-16',
+      max: '2027-01-14',
+    });
+    expect(newDueDateBounds('2027-01-31', 31)).toEqual({
+      min: '2027-02-01',
+      max: '2027-02-27',
+    });
+  });
+});
+
+describe('assertValidNewDueDate', () => {
+  it('accepts a date between the two due dates', () => {
+    expect(() =>
+      assertValidNewDueDate('2027-01-26', '2027-01-01', 1),
+    ).not.toThrow();
+  });
+
+  it('rejects the original date, earlier dates, and the next due date', () => {
+    for (const date of ['2027-01-01', '2026-12-20', '2027-02-01']) {
+      expect(() => assertValidNewDueDate(date, '2027-01-01', 1)).toThrow();
+    }
+  });
+});
+
+describe('computeNearestUnresolvedDueDate with moved due dates', () => {
+  const change = {
+    cycleDueDate: '2027-01-15',
+    newDueDate: '2027-02-10',
+  } as DueDateChange;
+  const nearest = (instances: BillInstance[], today: Date) =>
+    computeNearestUnresolvedDueDate(15, instances, today, undefined, [change]);
+
+  it('starts with last month when that cycle moved into this one', () => {
+    expect(nearest([], new Date(2027, 1, 3))).toBe('2027-01-15');
+  });
+
+  it('moves on once that cycle is resolved', () => {
+    expect(
+      nearest([makeInstance('b', '2027-01-15')], new Date(2027, 1, 3)),
+    ).toBe('2027-02-15');
+  });
+
+  it('does not look back once the moved date is in a past month', () => {
+    expect(nearest([], new Date(2027, 2, 3))).toBe('2027-03-15');
   });
 });
