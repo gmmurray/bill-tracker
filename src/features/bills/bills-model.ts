@@ -65,7 +65,9 @@ export const createBillSchema = createInsertSchema(bills)
     dueDayOfMonth: z.number().int().min(1).max(31),
     payScheduleId: z.string().uuid().nullable().optional(),
     paymentUrl: z.string().url().nullable().optional(),
-    isAutoPay: z.boolean().default(false),
+    // No default here: updateBillSchema inherits this field, and a default would
+    // turn auto-pay off on every update that doesn't mention it.
+    isAutoPay: z.boolean().optional(),
     notes: z.string().max(500).nullable().optional(),
   });
 
