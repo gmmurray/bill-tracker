@@ -24,25 +24,30 @@ function shortDate(isoDate: string) {
 /**
  * The one-line explanation of why a row sits where it does.
  *
- * Every row states its actual cycle date. Nothing about a row's position is
+ * Every row states its actual due date, and the original when it was moved. Nothing about a row's position is
  * left for the user to infer.
  */
 export function describeTiming(cycle: BillCycle): string {
-  const due = shortDate(cycle.cycleDueDate);
+  const due = shortDate(cycle.dueDate);
   const payBy = shortDate(cycle.payByDate);
-  const scheduled = cycle.payByDate !== cycle.cycleDueDate;
+  const scheduled = cycle.payByDate !== cycle.dueDate;
+  const original = shortDate(cycle.cycleDueDate);
+  // Resolved rows name the cycle the ledger recorded, which is the original.
+  const movedTo = cycle.dueDateChange ? ` · moved to ${due}` : '';
+  const movedFrom = cycle.dueDateChange ? ` · moved from ${original}` : '';
 
   switch (cycle.status) {
     case 'PAID':
-      return `Settled for ${due}`;
+      return `Settled for ${original}${movedTo}`;
     case 'SKIPPED':
-      return `Skipped for ${due}`;
+      return `Skipped for ${original}${movedTo}`;
     case 'OVERDUE':
-      return `Due ${due} · ${cycle.daysLate} day${cycle.daysLate === 1 ? '' : 's'} late`;
+      return `Due ${due} · ${cycle.daysLate} day${cycle.daysLate === 1 ? '' : 's'} late${movedFrom}`;
     case 'DUE_NOW':
-      return scheduled ? `Pay date ${payBy} · due ${due}` : `Due ${due}`;
     case 'SCHEDULED':
-      return scheduled ? `Pay date ${payBy} · due ${due}` : `Due ${due}`;
+      return scheduled
+        ? `Pay date ${payBy} · due ${due}`
+        : `Due ${due}${movedFrom}`;
   }
 }
 
@@ -104,6 +109,11 @@ export function CycleRow({
         <p className="text-xs text-chill-text-muted tabular-nums mt-0.5">
           {describeTiming(cycle)}
         </p>
+        {!cycle.isResolved && cycle.dueDateChange?.reason && (
+          <p className="text-xs text-chill-text-muted italic mt-0.5 break-words">
+            {cycle.dueDateChange.reason}
+          </p>
+        )}
       </div>
 
       {/* The amount is the payload of a bill tracker, so it outranks the bill

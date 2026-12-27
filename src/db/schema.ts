@@ -115,3 +115,37 @@ export const billInstances = sqliteTable(
     ),
   ],
 );
+
+/**
+ * A one-time change to when a single cycle is due, e.g. a vendor extension.
+ *
+ * Stored because it is a fact nothing else can derive. It lives outside
+ * `bill_instances` because that table only holds *resolved* cycles, and a
+ * cycle whose due date moved is still owed.
+ */
+export const dueDateChanges = sqliteTable(
+  'due_date_changes',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull(),
+    billId: text('bill_id')
+      .notNull()
+      .references(() => bills.id, { onDelete: 'cascade' }),
+    /** The regular due date. Identifies the cycle, as in `bill_instances`. */
+    cycleDueDate: text('cycle_due_date').notNull(),
+    newDueDate: text('new_due_date').notNull(),
+    reason: text('reason'),
+    createdAt: text('created_at').default(isoNow).notNull(),
+    updatedAt: text('updated_at')
+      .default(isoNow)
+      .$onUpdate(() => new Date().toISOString())
+      .notNull(),
+  },
+  table => [
+    unique('due_date_changes_bill_id_cycle_due_date_unique').on(
+      table.billId,
+      table.cycleDueDate,
+    ),
+    index('due_date_changes_user_id_idx').on(table.userId),
+  ],
+);

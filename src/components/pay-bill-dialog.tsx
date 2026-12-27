@@ -13,14 +13,22 @@ import { Button } from '#/components/ui/button';
 import { Input } from '#/components/ui/input';
 import { Label } from '#/components/ui/label';
 import { computeNearestUnresolvedDueDate } from '#/features/bills/bills-helpers';
-import type { Bill, BillInstance } from '#/features/bills/bills-model';
+import type {
+  BillInstance,
+  BillWithSchedule,
+} from '#/features/bills/bills-model';
 import { useRecordBillPayment } from '#/features/bills/bills-queries';
 import { getErrorMessage } from '#/lib/utils';
 
 type Props = {
   bill: Pick<
-    Bill,
-    'id' | 'name' | 'dueDayOfMonth' | 'amountExpected' | 'createdAt'
+    BillWithSchedule,
+    | 'id'
+    | 'name'
+    | 'dueDayOfMonth'
+    | 'amountExpected'
+    | 'createdAt'
+    | 'dueDateChanges'
   >;
   instances: BillInstance[];
   open: boolean;
@@ -58,8 +66,12 @@ export function PayBillDialog({ bill, instances, open, onOpenChange }: Props) {
         instances,
         new Date(),
         new Date(bill.createdAt),
+        bill.dueDateChanges,
       ),
-    [bill.dueDayOfMonth, bill.createdAt, instances],
+    [bill.dueDayOfMonth, bill.createdAt, bill.dueDateChanges, instances],
+  );
+  const dueDateChange = bill.dueDateChanges.find(
+    c => c.cycleDueDate === targetDueDate,
   );
 
   const [recordedAt, setRecordedAt] = React.useState(() => new Date());
@@ -115,6 +127,8 @@ export function PayBillDialog({ bill, instances, open, onOpenChange }: Props) {
               <span className="font-medium text-chill-text">
                 {formatDueDate(targetDueDate)}
               </span>
+              {dueDateChange &&
+                ` (moved to ${formatDueDate(dueDateChange.newDueDate)})`}
             </p>
             <p>
               Recorded:{' '}

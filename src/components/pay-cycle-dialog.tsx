@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { useForm } from 'react-hook-form';
+import { MoveDueDateForm } from '#/components/move-due-date-form';
 import {
   AlertDialog,
   AlertDialogCancel,
@@ -41,6 +42,7 @@ export function formatCycleDate(isoDate: string) {
  * states the full cycle date directly above its buttons. That satisfies the
  * app's rule that a cycle be named before it is acted on — a rule that matters
  * at least as much for skipping, which decides which obligation goes quiet.
+ * Moving the due date is offered here for the same reason.
  */
 export function PayCycleDialog({
   cycle,
@@ -54,6 +56,7 @@ export function PayCycleDialog({
   const recordPayment = useRecordBillPayment();
   const skipCycle = useSkipBillCycle();
   const [conflictError, setConflictError] = React.useState<string | null>(null);
+  const [isMoving, setIsMoving] = React.useState(false);
 
   const {
     register,
@@ -105,8 +108,22 @@ export function PayCycleDialog({
     }
   }
 
-  const scheduled = cycle.payByDate !== cycle.cycleDueDate;
+  const scheduled = cycle.payByDate !== cycle.dueDate;
   const busy = isSubmitting || recordPayment.isPending || skipCycle.isPending;
+
+  if (isMoving) {
+    return (
+      <AlertDialog open={open} onOpenChange={onOpenChange}>
+        <AlertDialogContent>
+          <MoveDueDateForm
+            cycle={cycle}
+            onBack={() => setIsMoving(false)}
+            onDone={() => onOpenChange(false)}
+          />
+        </AlertDialogContent>
+      </AlertDialog>
+    );
+  }
 
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
@@ -133,6 +150,14 @@ export function PayCycleDialog({
                 {formatCycleDate(cycle.cycleDueDate)}
               </span>
             </p>
+            {cycle.dueDateChange && (
+              <p className="text-chill-text-muted">
+                Due date moved to:{' '}
+                <span className="font-medium text-chill-text">
+                  {formatCycleDate(cycle.dueDate)}
+                </span>
+              </p>
+            )}
             {scheduled && (
               <p className="text-chill-text-muted">
                 Pay date:{' '}
@@ -141,6 +166,14 @@ export function PayCycleDialog({
                 </span>
               </p>
             )}
+            <button
+              type="button"
+              className="self-start mt-1 text-chill-teal hover:underline cursor-pointer disabled:opacity-50"
+              onClick={() => setIsMoving(true)}
+              disabled={busy}
+            >
+              {cycle.dueDateChange ? 'Edit moved due date' : 'Move due date'}
+            </button>
           </div>
 
           <div className="flex flex-col gap-1.5">

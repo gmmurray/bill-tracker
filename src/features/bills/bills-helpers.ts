@@ -1,4 +1,4 @@
-import type { BillInstance } from '#/features/bills/bills-model';
+import type { BillInstance, DueDateChange } from '#/features/bills/bills-model';
 import { ValidationError } from '#/lib/errors';
 
 export function formatCurrency(cents: number) {
@@ -34,12 +34,16 @@ export function clampDayToMonth(
  * "Unresolved", not "unpaid": a skip occupies `(billId, dueDate)` exactly as a
  * payment does, so the walk steps past a skipped cycle for the same reason it
  * steps past a paid one — that cycle is finished.
+ *
+ * The walk starts a month early when last month's cycle had its due date moved
+ * into this month or later, because that cycle is still the next one owed.
  */
 export function computeNearestUnresolvedDueDate(
   dueDayOfMonth: number,
   existingInstances: BillInstance[],
   today: Date,
   createdAt?: Date,
+  dueDateChanges: DueDateChange[] = [],
 ): string {
   const resolvedDates = new Set(existingInstances.map(i => i.dueDate));
   const createdAtDateStr = createdAt
@@ -51,6 +55,19 @@ export function computeNearestUnresolvedDueDate(
     : null;
   let year = today.getFullYear();
   let month = today.getMonth() + 1;
+
+  const monthStart = isoDate(year, month, 1);
+  const prev = new Date(year, month - 2, 1);
+  const prevCycle = isoDate(
+    prev.getFullYear(),
+    prev.getMonth() + 1,
+    clampDayToMonth(dueDayOfMonth, prev.getFullYear(), prev.getMonth() + 1),
+  );
+  const prevChange = dueDateChanges.find(c => c.cycleDueDate === prevCycle);
+  if (prevChange && prevChange.newDueDate >= monthStart) {
+    year = prev.getFullYear();
+    month = prev.getMonth() + 1;
+  }
 
   for (;;) {
     const day = clampDayToMonth(dueDayOfMonth, year, month);
@@ -101,6 +118,45 @@ export function assertCanonicalCycle(
   );
   if (dueDate < createdKey) {
     throw new ValidationError('That cycle predates the bill');
+  }
+}
+
+/**
+ * The dates a cycle's due date can move to: after its regular due date and
+ * before the next one, so a bill's cycles never swap order or share a date.
+ */
+export function newDueDateBounds(
+  cycleDueDate: string,
+  dueDayOfMonth: number,
+): { min: string; max: string } {
+  const [year, month, day] = cycleDueDate.split('-').map(Number) as [
+    number,
+    number,
+    number,
+  ];
+  const nextYear = month === 12 ? year + 1 : year;
+  const nextMonth = month === 12 ? 1 : month + 1;
+  const nextDay = clampDayToMonth(dueDayOfMonth, nextYear, nextMonth);
+
+  // `Date` normalizes day 0 and day 32 across month boundaries.
+  const min = new Date(year, month - 1, day + 1);
+  const max = new Date(nextYear, nextMonth - 1, nextDay - 1);
+  return {
+    min: isoDate(min.getFullYear(), min.getMonth() + 1, min.getDate()),
+    max: isoDate(max.getFullYear(), max.getMonth() + 1, max.getDate()),
+  };
+}
+
+export function assertValidNewDueDate(
+  newDueDate: string,
+  cycleDueDate: string,
+  dueDayOfMonth: number,
+): void {
+  const { min, max } = newDueDateBounds(cycleDueDate, dueDayOfMonth);
+  if (newDueDate < min || newDueDate > max) {
+    throw new ValidationError(
+      'The new due date must fall after the original and before the next one',
+    );
   }
 }
 

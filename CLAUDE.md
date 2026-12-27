@@ -20,7 +20,7 @@ Details and algorithms: [docs/business-logic.md](docs/business-logic.md).
 
 ## Data Model
 
-Three tables (see `src/db/schema.ts`):
+Four tables (see `src/db/schema.ts`):
 
 **`pay_schedules`** — A named workflow session.
 - `payDate`: day of the month the user settles this group of bills — *not* a paycheck date
@@ -41,6 +41,10 @@ Three tables (see `src/db/schema.ts`):
 - `amountActual`: amount actually paid, in **cents**. Always `0` for a `SKIP`, which keeps every sum in the app correct without filtering on `kind`
 - `paidAt`: timestamp of the record
 - `UNIQUE(billId, dueDate)` prevents double-recording *and* guarantees one resolution per cycle — server functions catch this and throw `ConflictError`
+
+**`due_date_changes`** — A one-time due date move for a single unresolved cycle. `cycleDueDate` is the original date and stays the cycle's identity; `newDueDate` is when it's actually due. See [Moved Due Dates](docs/business-logic.md#moved-due-dates).
+
+**`cycleDueDate` vs `dueDate`:** on a derived `BillCycle`, record against `cycleDueDate`; compare and display with `dueDate`.
 
 **`isPaid` vs `isResolved`:** on a derived `BillCycle`, `isPaid` means money moved and `isResolved` means the cycle is finished by either route. Use `isPaid` for dollar figures and `isResolved` for "is there anything left to do". Conflating them either resurfaces skips as owed or inflates settled totals.
 

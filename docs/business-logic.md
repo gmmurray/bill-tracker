@@ -84,8 +84,10 @@ For each bill, independently — there is no global selection step:
 
 ```
 cycleDueDate — a calendar occurrence of dueDayOfMonth (clamped per the date-math rule)
+dueDate      — cycleDueDate, unless this one cycle was moved (see Moved Due Dates)
 payByDate    — the latest occurrence of the bill's schedule payDate at or before
-               cycleDueDate; equal to cycleDueDate when the bill has no active schedule
+               dueDate; equal to dueDate when the bill has no active schedule
+               or the cycle was moved
 status       — today compared against those two dates
 ```
 
@@ -95,8 +97,8 @@ status       — today compared against those two dates
 |---|---|
 | `SKIPPED` | A `SKIP` instance exists for this `cycleDueDate` |
 | `PAID` | A `PAYMENT` instance exists for this `cycleDueDate` |
-| `OVERDUE` | Unresolved and `today > cycleDueDate` |
-| `DUE_NOW` | Unresolved and `payByDate <= today <= cycleDueDate` |
+| `OVERDUE` | Unresolved and `today > dueDate` |
+| `DUE_NOW` | Unresolved and `payByDate <= today <= dueDate` |
 | `SCHEDULED` | Unresolved and `today < payByDate` |
 
 **The resolution outranks the calendar.** A skipped cycle whose due date has passed must never derive to `OVERDUE` — see [Skipped Cycles](#skipped-cycles).
@@ -105,7 +107,7 @@ status       — today compared against those two dates
 
 **Orphaned bills derive as unscheduled** — an archived schedule contributes no `payDate`, so `payByDate` falls back to `cycleDueDate`.
 
-**Buckets.** Cycles group into `OVERDUE`, `DUE_NOW`, `THIS_MONTH`, `NEXT_MONTH`. The first two are defined by status; the last two by the calendar month of `cycleDueDate`. Consequently `THIS_MONTH` and `NEXT_MONTH` only ever hold `SCHEDULED` and `PAID` cycles — **nothing in them is actionable today**, which is what lets the UI collapse them by default without hiding anything actionable.
+**Buckets.** Cycles group into `OVERDUE`, `DUE_NOW`, `THIS_MONTH`, `NEXT_MONTH`. The first two are defined by status; the last two by the calendar month of `dueDate`. Consequently `THIS_MONTH` and `NEXT_MONTH` only ever hold `SCHEDULED` and `PAID` cycles — **nothing in them is actionable today**, which is what lets the UI collapse them by default without hiding anything actionable.
 
 **Nothing is filtered.** `buildBillOutlook` emits every in-horizon cycle of every active bill. Surfaces group and order; they never drop. This is the property the model exists to guarantee.
 
@@ -157,6 +159,24 @@ Bill detail's own `Mark Paid` (`PayBillDialog`) deliberately has no skip action:
 
 ---
 
+## Moved Due Dates
+
+A single cycle's due date can be moved, for example when a vendor grants an extension. The change is one row in `due_date_changes`, keyed by `UNIQUE(billId, cycleDueDate)`, with the new date and an optional reason.
+
+**Why it is stored, and why not in the ledger.** Like a skip, a moved date is a user decision that nothing else can derive. Unlike a skip, it does not finish the cycle, so it cannot live in `bill_instances`, which only holds resolved cycles.
+
+- **`cycleDueDate` stays the cycle's identity.** Payments and skips are recorded against the original date, so every canonical-cycle rule above still holds. `BillCycle.dueDate` is when it is actually due; status, bucket, ordering, and `daysLate` use that.
+- **Later cycles don't move.** A bill due on the 1st and moved to January 26 is next due February 1.
+- **The new date must fall after the original and before the next regular due date** (`newDueDateBounds`), so cycles never swap order.
+- **The moved date replaces the schedule's pay date** for that cycle: `payByDate = dueDate`. The user picked the date directly, and deriving a pay date from it could ask for payment before the extension starts.
+- **A cycle moved into the next month stays in the horizon** through the month it is now due in. The nearest-unresolved walk starts a month early in the same case.
+- **A cycle moved past the end of next month is still shown**, under `NEXT_MONTH`. Dropping it would hide an owed bill.
+- Changing the bill's regular due day leaves earlier changes pointing at dates that are no longer cycles. They are ignored.
+
+Changes are embedded in each bill (`BillWithSchedule.dueDateChanges`) rather than fetched separately, so no surface can derive a cycle without them.
+
+---
+
 ## Auto-Pay Treatment
 
 `isAutoPay` is **informational only.** Auto-pay bills:
@@ -202,7 +222,7 @@ Schedule-level mutations (archive/restore/delete) must invalidate `billKeys.list
 
 ## Ledger Fetch Window
 
-`listRecentInstances` returns instances whose `dueDate` falls in the **previous, current, or next** month. Next month is not optional: pay-ahead writes instances with future `dueDate`s, and every client-side derivation treats a missing instance as unpaid. A narrower window makes the client believe a settled cycle is still owed while the server, reading the full ledger, disagrees.
+`listRecentInstances` returns instances whose `dueDate` falls in the **two previous, current, or next** months. The previous month is needed for [moved due dates](#moved-due-dates), and the one before it covers the server's clock reaching a new month before the user's. Next month is not optional: pay-ahead writes instances with future `dueDate`s, and every client-side derivation treats a missing instance as unpaid. A narrower window makes the client believe a settled cycle is still owed while the server, reading the full ledger, disagrees.
 
 Any change to the outlook horizon must widen this window to match.
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type {
   BillInstance,
   BillWithSchedule,
+  DueDateChange,
 } from '#/features/bills/bills-model';
 import {
   buildBillOutlook,
@@ -34,6 +35,7 @@ function makeBill(
     schedulePayDate: null,
     scheduleIsActive: null,
     isOrphaned: false,
+    dueDateChanges: [],
     ...overrides,
   } as BillWithSchedule;
 }
@@ -552,5 +554,127 @@ describe('skipped cycles', () => {
     );
 
     expect(outlook.cycles).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Moved due dates
+// ---------------------------------------------------------------------------
+
+function makeChange(
+  billId: string,
+  cycleDueDate: string,
+  newDueDate: string,
+): DueDateChange {
+  return {
+    id: `change-${billId}-${cycleDueDate}`,
+    userId: 'user-1',
+    billId,
+    cycleDueDate,
+    newDueDate,
+    reason: null,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+}
+
+describe('moved due dates', () => {
+  const extended = makeBill({
+    id: 'rent',
+    dueDayOfMonth: 1,
+    dueDateChanges: [makeChange('rent', '2027-01-01', '2027-01-26')],
+  });
+
+  it('is scheduled until the new date, due on it, and overdue after it', () => {
+    const on = (day: number) =>
+      cyclesForBill(extended, [], new Date(2027, 0, day))[0];
+
+    expect(on(2)).toMatchObject({
+      status: 'SCHEDULED',
+      bucket: 'THIS_MONTH',
+      daysLate: 0,
+    });
+    expect(on(26)?.status).toBe('DUE_NOW');
+    expect(on(27)).toMatchObject({ status: 'OVERDUE', daysLate: 1 });
+  });
+
+  it('keeps the original cycle date and leaves the next cycle alone', () => {
+    const cycles = cyclesForBill(extended, [], new Date(2027, 0, 10));
+    expect(cycles.map(c => [c.cycleDueDate, c.dueDate])).toEqual([
+      ['2027-01-01', '2027-01-26'],
+      ['2027-02-01', '2027-02-01'],
+    ]);
+  });
+
+  it('is settled by a payment recorded against the original date', () => {
+    const [january] = cyclesForBill(
+      extended,
+      [makeInstance('rent', '2027-01-01')],
+      new Date(2027, 0, 27),
+    );
+    expect(january?.status).toBe('PAID');
+  });
+
+  it('does not ask for payment on the schedule pay date', () => {
+    const scheduled = {
+      ...extended,
+      payScheduleId: 'sched-1',
+      schedulePayDate: 15,
+      scheduleIsActive: true,
+    };
+    const [january] = cyclesForBill(scheduled, [], new Date(2027, 0, 20));
+    expect(january).toMatchObject({
+      status: 'SCHEDULED',
+      payByDate: '2027-01-26',
+    });
+  });
+
+  describe('into the following month', () => {
+    const crossing = makeBill({
+      id: 'gas',
+      dueDayOfMonth: 15,
+      dueDateChanges: [makeChange('gas', '2027-01-15', '2027-02-10')],
+    });
+    const dates = (today: Date, instances: BillInstance[] = []) =>
+      cyclesForBill(crossing, instances, today).map(c => c.cycleDueDate);
+
+    it('groups under next month until the month turns', () => {
+      const [january] = cyclesForBill(crossing, [], new Date(2027, 0, 20));
+      expect(january?.bucket).toBe('NEXT_MONTH');
+    });
+
+    it('stays visible for the month it is now due in, then drops', () => {
+      expect(dates(new Date(2027, 1, 3))).toEqual([
+        '2027-01-15',
+        '2027-02-15',
+        '2027-03-15',
+      ]);
+      expect(dates(new Date(2027, 2, 3))).toEqual(['2027-03-15', '2027-04-15']);
+    });
+
+    it('goes overdue in the new month', () => {
+      const [january] = cyclesForBill(crossing, [], new Date(2027, 1, 12));
+      expect(january).toMatchObject({ status: 'OVERDUE', daysLate: 2 });
+    });
+  });
+
+  it('keeps a cycle moved past the end of next month visible', () => {
+    const bill = makeBill({
+      id: 'gas',
+      dueDayOfMonth: 15,
+      dueDateChanges: [makeChange('gas', '2027-02-15', '2027-03-10')],
+    });
+    const cycles = cyclesForBill(bill, [], new Date(2027, 0, 20));
+    expect(cycles.map(c => c.cycleDueDate)).toEqual([
+      '2027-01-15',
+      '2027-02-15',
+    ]);
+    expect(cycles[1]?.bucket).toBe('NEXT_MONTH');
+  });
+
+  it('ignores a change for a date that is no longer a cycle', () => {
+    const bill = { ...extended, dueDayOfMonth: 5 };
+    const cycles = cyclesForBill(bill, [], new Date(2027, 0, 2));
+    expect(cycles.map(c => c.dueDate)).toEqual(['2027-01-05', '2027-02-05']);
   });
 });
