@@ -29,6 +29,7 @@ type Props = {
     | 'amountExpected'
     | 'createdAt'
     | 'dueDateChanges'
+    | 'previousDueDays'
   >;
   instances: BillInstance[];
   open: boolean;
@@ -62,13 +63,13 @@ export function PayBillDialog({ bill, instances, open, onOpenChange }: Props) {
   const targetDueDate = React.useMemo(
     () =>
       computeNearestUnresolvedDueDate(
-        bill.dueDayOfMonth,
+        bill,
         instances,
         new Date(),
         new Date(bill.createdAt),
         bill.dueDateChanges,
       ),
-    [bill.dueDayOfMonth, bill.createdAt, bill.dueDateChanges, instances],
+    [bill, instances],
   );
   const dueDateChange = bill.dueDateChanges.find(
     c => c.cycleDueDate === targetDueDate,

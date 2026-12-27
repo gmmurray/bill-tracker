@@ -43,6 +43,13 @@
       "when": 1798386969839,
       "tag": "0005_due_date_changes",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1798389856032,
+      "tag": "0006_previous_due_days",
+      "breakpoints": true
     }
   ]
 }

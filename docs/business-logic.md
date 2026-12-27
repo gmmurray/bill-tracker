@@ -12,7 +12,7 @@ Page-level UX specs live alongside this in `docs/pages/`. They reference these r
 
 A bill's current state is *always* derived in memory from:
 
-1. The bill blueprint (`dueDayOfMonth`, optional `payScheduleId`)
+1. The bill blueprint (`dueDayOfMonth` and any previous due days, optional `payScheduleId`)
 2. The schedule it's assigned to, if any (`payDate`, `isActive`)
 3. The ledger of resolved cycles for this bill
 4. `today`
@@ -38,7 +38,7 @@ When the user marks a bill as paid, the system computes which cycle the payment 
 
 **The walk also skips cycles that predate `bill.createdAt`.** A bill added on June 25 with `dueDayOfMonth = 11` won't surface June 11 as overdue — the bill didn't exist for that cycle, so it isn't owed for it. The walk advances to July 11 (the first cycle on or after creation), which makes the bill derive to `UPCOMING` / `PAID` depending on calendar position. Without this guard, mid-month additions with a past-day due-day flash as `OVERDUE` from the moment they're created.
 
-**Implementation:** `computeNearestUnresolvedDueDate(dueDayOfMonth, instances, today, createdAt?)` in [src/features/bills/bills-helpers.ts](src/features/bills/bills-helpers.ts). `createdAt` is optional only for legacy call sites; production callers (state derivation, payment recording, Pay dialog) always pass it.
+**Implementation:** `computeNearestUnresolvedDueDate(bill, instances, today, createdAt?)` in [src/features/bills/bills-helpers.ts](src/features/bills/bills-helpers.ts). `createdAt` is optional only for legacy call sites; production callers (state derivation, payment recording, Pay dialog) always pass it.
 
 **UI contract:** any UI that triggers a payment must display which `dueDate` the payment is being applied to *before* the user confirms. Skipping this contract risks the user paying for a cycle they didn't intend.
 
@@ -48,13 +48,13 @@ When the user marks a bill as paid, the system computes which cycle the payment 
 
 ## Historical Payment Cycle Selection
 
-The **Log Historical Payment** flow constrains `dueDate` so that every written instance corresponds to a canonical cycle the derivation walk can see. Free-form dates are not accepted: every `dueDate` written by this flow equals `clampDayToMonth(dueDayOfMonth, y, m)` for some `(y, m)`.
+The **Log Historical Payment** flow constrains `dueDate` so that every written instance corresponds to a canonical cycle the derivation walk can see. Free-form dates are not accepted: every `dueDate` written by this flow equals `cycleDueDateFor(bill, y, m)` for some `(y, m)`.
 
 The drawer operates in one of two modes:
 
-1. **Catch-up mode** — if any cycle between `createdAt` and today's month is unpaid, the UI offers those cycles in a dropdown (oldest first, oldest pre-selected). Computed by `computeEligibleHistoricalCycles(dueDayOfMonth, instances, today, createdAt)`. Future cycles are never offered — those go through Mark Paid, which uses nearest-unresolved.
+1. **Catch-up mode** — if any cycle between `createdAt` and today's month is unpaid, the UI offers those cycles in a dropdown (oldest first, oldest pre-selected). Computed by `computeEligibleHistoricalCycles(bill, instances, today, createdAt)`. Future cycles are never offered — those go through Mark Paid, which uses nearest-unresolved.
 
-2. **Extend-history mode** — if every cycle from `createdAt` forward is already paid, the UI shows a single cycle one calendar month before the oldest instance's `dueDate`, clamped via the date-math rule. Confirming logs it; reopening offers the cycle before *that*. This is a record-keeping path for users who want a complete ledger predating when they added the bill, not a "fix a missed cycle" path. Computed by `computeExtendedHistoricalCycle(dueDayOfMonth, instances)`.
+2. **Extend-history mode** — if every cycle from `createdAt` forward is already paid, the UI shows a single cycle one calendar month before the oldest instance's `dueDate`, clamped via the date-math rule. Confirming logs it; reopening offers the cycle before *that*. This is a record-keeping path for users who want a complete ledger predating when they added the bill, not a "fix a missed cycle" path. Computed by `computeExtendedHistoricalCycle(bill, instances)`.
 
 Catch-up takes precedence: while any unpaid in-range cycle exists, extend mode is unavailable. This avoids sparse ledgers where a user skips a known gap to log even older history.
 
@@ -83,7 +83,8 @@ The unit of derived state is a **bill-cycle**, not a bill. A bill contributes on
 For each bill, independently — there is no global selection step:
 
 ```
-cycleDueDate — a calendar occurrence of dueDayOfMonth (clamped per the date-math rule)
+cycleDueDate — a calendar occurrence of the bill's due day for that month (clamped per the
+               date-math rule; see Changing the Regular Due Day)
 dueDate      — cycleDueDate, unless this one cycle was moved (see Moved Due Dates)
 payByDate    — the latest occurrence of the bill's schedule payDate at or before
                dueDate; equal to dueDate when the bill has no active schedule
@@ -171,9 +172,24 @@ A single cycle's due date can be moved, for example when a vendor grants an exte
 - **The moved date replaces the schedule's pay date** for that cycle: `payByDate = dueDate`. The user picked the date directly, and deriving a pay date from it could ask for payment before the extension starts.
 - **A cycle moved into the next month stays in the horizon** through the month it is now due in. The nearest-unresolved walk starts a month early in the same case.
 - **A cycle moved past the end of next month is still shown**, under `NEXT_MONTH`. Dropping it would hide an owed bill.
-- Changing the bill's regular due day leaves earlier changes pointing at dates that are no longer cycles. They are ignored.
+- Changing the bill's regular due day deletes moves on cycles that take the new day, since those dates no longer exist. Moves on earlier cycles stay.
 
 Changes are embedded in each bill (`BillWithSchedule.dueDateChanges`) rather than fetched separately, so no surface can derive a cycle without them.
+
+---
+
+## Changing the Regular Due Day
+
+`bills.dueDayOfMonth` holds the newest due day. When it changes, the day that applied before is kept in `previous_due_days` with the last month it covers (`lastMonth`, inclusive). A month uses the row with the earliest `lastMonth` at or after it, or `dueDayOfMonth` when there is none. `cycleDueDateFor` is the only place that rule lives.
+
+**Why it is stored.** Ledger rows are matched to cycles by exact date. Applying a new day to every month moves settled cycles away from their ledger rows, so they come back as overdue. The old day can't be recovered from anything else, because a bill may have no ledger rows for those months.
+
+- **The day is edited by picking the next due date**, not by typing a number. The date gives both the new day and the month it starts in (`dueDayChange` on `updateBill`). The day can't be written without a start date.
+- **It can only start after the latest paid or skipped month** (`firstDueDateBounds`, enforced on the server by `planDueDayChange`).
+- **Unresolved cycles before the start month keep their date**, whether overdue or still ahead.
+- **A new change replaces any change starting in the same month or later.**
+- **A short month can't show the 29th to 31st.** When the picked date is the last day of its month, the form offers "Last day of every month", which stores 31.
+- There is still exactly one cycle per calendar month.
 
 ---
 

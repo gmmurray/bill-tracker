@@ -20,7 +20,7 @@ Details and algorithms: [docs/business-logic.md](docs/business-logic.md).
 
 ## Data Model
 
-Four tables (see `src/db/schema.ts`):
+Five tables (see `src/db/schema.ts`):
 
 **`pay_schedules`** — A named workflow session.
 - `payDate`: day of the month the user settles this group of bills — *not* a paycheck date
@@ -30,7 +30,7 @@ Four tables (see `src/db/schema.ts`):
 **Copy conventions for `payDate`:** the field's canonical UI label is **"Pay date"**. In running copy, **"Pay on {ordinal}"** (verb form, e.g. "Pay on the 15th") and **"settle / settlement"** ("...the day you settle this group of bills") are valid substitutes — use them when the noun form reads awkwardly or when the surrounding sentence wants verb energy. Don't introduce other synonyms.
 
 **`bills`** — A recurring bill blueprint.
-- `dueDayOfMonth`: actual vendor deadline
+- `dueDayOfMonth`: actual vendor deadline. Holds the newest day; earlier months may have used another, so derive dates with `cycleDueDateFor(bill, year, month)`, never from this field alone
 - `amountExpected`: expected amount in **cents** (integer)
 - `payScheduleId`: optional schedule assignment — a budgeting grouping, not a constraint. Bills can be paid ahead of `dueDayOfMonth`.
 - `isAutoPay`: informational only; auto-pay bills still need an instance recorded to count as paid
@@ -43,6 +43,8 @@ Four tables (see `src/db/schema.ts`):
 - `UNIQUE(billId, dueDate)` prevents double-recording *and* guarantees one resolution per cycle — server functions catch this and throw `ConflictError`
 
 **`due_date_changes`** — A one-time due date move for a single unresolved cycle. `cycleDueDate` is the original date and stays the cycle's identity; `newDueDate` is when it's actually due. See [Moved Due Dates](docs/business-logic.md#moved-due-dates).
+
+**`previous_due_days`** — The due day a bill had through a given month, kept when its regular due day changes. See [Changing the Regular Due Day](docs/business-logic.md#changing-the-regular-due-day).
 
 **`cycleDueDate` vs `dueDate`:** on a derived `BillCycle`, record against `cycleDueDate`; compare and display with `dueDate`.
 

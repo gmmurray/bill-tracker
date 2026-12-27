@@ -22,6 +22,8 @@ export const SelectTrigger = React.forwardRef<
     ref={ref}
     className={cn(
       'flex w-full items-center justify-between rounded border border-chill-border bg-chill-surface px-3 py-2 text-sm text-chill-text',
+      // Matches Input, which grows on touch screens.
+      'pointer-coarse:text-base',
       'focus:outline-none focus:ring-2 focus:ring-chill-teal focus:border-transparent',
       'disabled:cursor-not-allowed disabled:opacity-50',
       '[&>span]:line-clamp-1',
