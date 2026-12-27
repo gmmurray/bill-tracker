@@ -3,8 +3,8 @@
  *
  * One rule, applied per bill, with no global selection step:
  *
- *   cycleDueDate — a calendar occurrence of `dueDayOfMonth` (clamped). This is
- *                  the cycle's identity, and what the ledger records
+ *   cycleDueDate — a calendar occurrence of the bill's due day (clamped). This
+ *                  is the cycle's identity, and what the ledger records
  *   dueDate      — when it is actually due: `cycleDueDate` unless the user
  *                  moved this one cycle
  *   payByDate    — the latest occurrence of the bill's schedule `payDate`
@@ -26,7 +26,10 @@
  * See docs/business-logic.md for the underlying domain rules.
  */
 
-import { clampDayToMonth } from '#/features/bills/bills-helpers';
+import {
+  clampDayToMonth,
+  cycleDueDateFor,
+} from '#/features/bills/bills-helpers';
 import type {
   BillInstance,
   BillWithSchedule,
@@ -266,8 +269,7 @@ export function cyclesForBill(
 
   for (const offset of [-1, 0, 1]) {
     const { year, month } = addMonths(todayYear, todayMonth, offset);
-    const day = clampDayToMonth(bill.dueDayOfMonth, year, month);
-    const cycleDueDate = toIsoDate(year, month, day);
+    const cycleDueDate = cycleDueDateFor(bill, year, month);
 
     if (cycleDueDate < createdKey) continue;
 

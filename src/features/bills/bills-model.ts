@@ -1,11 +1,26 @@
 import { createInsertSchema } from 'drizzle-zod';
 import { z } from 'zod';
-import { type billInstances, bills, type dueDateChanges } from '#/db/schema';
+import {
+  type billInstances,
+  bills,
+  type dueDateChanges,
+  type previousDueDays,
+} from '#/db/schema';
 import type { BillCategory } from './bills-constants';
 
 export type Bill = typeof bills.$inferSelect;
 export type BillInstance = typeof billInstances.$inferSelect;
 export type DueDateChange = typeof dueDateChanges.$inferSelect;
+export type PreviousDueDay = typeof previousDueDays.$inferSelect;
+
+/**
+ * Everything needed to know which day a bill is due in a given month. Date
+ * logic takes this rather than a bare day, so no caller can forget that
+ * earlier months may have had a different one.
+ */
+export type BillDueDays = Pick<Bill, 'dueDayOfMonth'> & {
+  previousDueDays: Pick<PreviousDueDay, 'dueDayOfMonth' | 'lastMonth'>[];
+};
 
 export type PaymentHistoryRow = BillInstance & {
   billName: string;
@@ -19,6 +34,7 @@ export type BillWithSchedule = Bill & {
   scheduleIsActive: boolean | null;
   isOrphaned: boolean;
   dueDateChanges: DueDateChange[];
+  previousDueDays: PreviousDueDay[];
 };
 
 export type BillDetail = BillWithSchedule & {
@@ -53,9 +69,22 @@ export const createBillSchema = createInsertSchema(bills)
     notes: z.string().max(500).nullable().optional(),
   });
 
-export const updateBillSchema = createBillSchema.partial().extend({
-  id: z.string(),
-});
+export const updateBillSchema = createBillSchema
+  .omit({ dueDayOfMonth: true })
+  .partial()
+  .extend({
+    id: z.string(),
+    /**
+     * The due day can't be overwritten on its own. A new day always comes with
+     * the date it starts on, so earlier months keep the day they had.
+     */
+    dueDayChange: z
+      .object({
+        dueDayOfMonth: z.number().int().min(1).max(31),
+        firstDueDate: z.iso.date(),
+      })
+      .optional(),
+  });
 
 export type CreateBillInput = z.infer<typeof createBillSchema>;
 export type UpdateBillInput = z.infer<typeof updateBillSchema>;

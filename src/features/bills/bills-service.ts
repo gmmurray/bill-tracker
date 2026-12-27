@@ -5,6 +5,7 @@ import {
   desc,
   eq,
   getTableColumns,
+  gte,
   inArray,
   isNull,
   like,
@@ -17,6 +18,7 @@ import {
   bills,
   dueDateChanges,
   paySchedules,
+  previousDueDays,
 } from '#/db/schema';
 import { getAuthUserId, requireAuth } from '#/features/auth/auth-service';
 import { ConflictError, NotFoundError } from '#/lib/errors';
@@ -24,6 +26,8 @@ import {
   assertCanonicalCycle,
   assertValidNewDueDate,
   computeNearestUnresolvedDueDate,
+  type DueDayChange,
+  planDueDayChange,
 } from './bills-helpers';
 import {
   type Bill,
@@ -38,6 +42,7 @@ import {
   listBillsSchema,
   listPaymentHistorySchema,
   logHistoricalPaymentSchema,
+  type PreviousDueDay,
   recordBillPaymentSchema,
   resetDueDateSchema,
   skipBillCycleSchema,
@@ -49,7 +54,7 @@ async function getBillById(
   db: Database,
   userId: string,
   billId: string,
-): Promise<Bill | undefined> {
+): Promise<(Bill & { previousDueDays: PreviousDueDay[] }) | undefined> {
   const [bill] = await db
     .select()
     .from(bills)
@@ -60,7 +65,13 @@ async function getBillById(
         eq(bills.isActive, true),
       ),
     );
-  return bill;
+  if (!bill) return undefined;
+
+  const previous = await db
+    .select()
+    .from(previousDueDays)
+    .where(eq(previousDueDays.billId, billId));
+  return { ...bill, previousDueDays: previous };
 }
 
 async function getBillInstancesByBillId(
@@ -96,6 +107,18 @@ function getDueDateChangesByBillId(
     .where(eq(dueDateChanges.billId, billId));
 }
 
+function groupByBillId<T extends { billId: string }>(
+  rows: T[],
+): Map<string, T[]> {
+  const byBillId = new Map<string, T[]>();
+  for (const row of rows) {
+    const existing = byBillId.get(row.billId);
+    if (existing) existing.push(row);
+    else byBillId.set(row.billId, [row]);
+  }
+  return byBillId;
+}
+
 export const listBills = createServerFn({ method: 'GET' })
   .validator(listBillsSchema)
   .handler(async ({ data }) => {
@@ -129,23 +152,24 @@ export const listBills = createServerFn({ method: 'GET' })
       .where(and(...conditions))
       .orderBy(asc(bills.dueDayOfMonth));
 
-    const [rows, changes] = await Promise.all([
+    const [rows, changes, previousDays] = await Promise.all([
       billsQuery,
       db.select().from(dueDateChanges).where(eq(dueDateChanges.userId, userId)),
+      db
+        .select()
+        .from(previousDueDays)
+        .where(eq(previousDueDays.userId, userId)),
     ]);
 
-    // Changes travel with the bill rather than as their own query, so no
-    // surface can derive a cycle before it knows the due date was moved.
-    const changesByBillId = new Map<string, DueDateChange[]>();
-    for (const change of changes) {
-      const existing = changesByBillId.get(change.billId);
-      if (existing) existing.push(change);
-      else changesByBillId.set(change.billId, [change]);
-    }
+    // Both travel with the bill rather than as their own queries, so no
+    // surface can derive a cycle before it knows when that cycle is due.
+    const changesByBillId = groupByBillId(changes);
+    const previousDaysByBillId = groupByBillId(previousDays);
 
     return rows.map(row => ({
       ...row,
       dueDateChanges: changesByBillId.get(row.id) ?? [],
+      previousDueDays: previousDaysByBillId.get(row.id) ?? [],
       isOrphaned: row.payScheduleId !== null && row.scheduleIsActive === false,
     }));
   });
@@ -252,13 +276,17 @@ export const updateBill = createServerFn({ method: 'POST' })
   .handler(async ({ data }) => {
     const userId = await getAuthUserId();
 
-    const { id, ...updateFields } = data;
+    const { id, dueDayChange, ...updateFields } = data;
 
     const setValues = Object.fromEntries(
       Object.entries(updateFields).filter(([, v]) => v !== undefined),
     ) as Partial<typeof bills.$inferInsert>;
 
     const db = getDb();
+
+    if (dueDayChange) {
+      return changeDueDay(db, userId, id, dueDayChange, setValues);
+    }
 
     const [updated] = await db
       .update(bills)
@@ -269,6 +297,68 @@ export const updateBill = createServerFn({ method: 'POST' })
     if (!updated) throw new NotFoundError('Bill not found');
     return updated;
   });
+
+/**
+ * Changes a bill's regular due day from one month on, along with any other
+ * edited fields. Runs as one batch: a new day saved without the previous one
+ * would rewrite the due dates of every past cycle.
+ */
+async function changeDueDay(
+  db: Database,
+  userId: string,
+  billId: string,
+  change: DueDayChange,
+  otherFields: Partial<typeof bills.$inferInsert>,
+): Promise<Bill> {
+  const bill = await getBillById(db, userId, billId);
+  if (!bill) throw new NotFoundError('Bill not found');
+
+  const resolved = await db
+    .select({ dueDate: billInstances.dueDate })
+    .from(billInstances)
+    .where(eq(billInstances.billId, billId));
+  const plan = planDueDayChange(
+    bill,
+    change,
+    resolved.map(r => r.dueDate),
+  );
+
+  const [updatedRows] = await db.batch([
+    db
+      .update(bills)
+      .set({ ...otherFields, dueDayOfMonth: change.dueDayOfMonth })
+      .where(and(eq(bills.id, billId), eq(bills.userId, userId)))
+      .returning(),
+    db
+      .delete(previousDueDays)
+      .where(
+        and(
+          eq(previousDueDays.billId, billId),
+          gte(previousDueDays.lastMonth, plan.lastOldMonth),
+        ),
+      ),
+    db.insert(previousDueDays).values({
+      id: crypto.randomUUID(),
+      userId,
+      billId,
+      dueDayOfMonth: plan.previousDay,
+      lastMonth: plan.lastOldMonth,
+    }),
+    // One-time moves from here on belong to due dates that no longer exist.
+    db
+      .delete(dueDateChanges)
+      .where(
+        and(
+          eq(dueDateChanges.billId, billId),
+          gte(dueDateChanges.cycleDueDate, plan.startsOn),
+        ),
+      ),
+  ]);
+
+  const [updated] = updatedRows;
+  if (!updated) throw new NotFoundError('Bill not found');
+  return updated;
+}
 
 export const archiveBill = createServerFn({ method: 'POST' })
   .validator(billIdSchema)
@@ -350,7 +440,7 @@ export const recordBillPayment = createServerFn({ method: 'POST' })
     // nearest-unresolved, which is what the older surfaces rely on.
     let dueDate: string;
     if (data.dueDate) {
-      assertCanonicalCycle(data.dueDate, bill.dueDayOfMonth, bill.createdAt);
+      assertCanonicalCycle(data.dueDate, bill, bill.createdAt);
       dueDate = data.dueDate;
     } else {
       const [existingInstances, changes] = await Promise.all([
@@ -362,7 +452,7 @@ export const recordBillPayment = createServerFn({ method: 'POST' })
       ]);
 
       dueDate = computeNearestUnresolvedDueDate(
-        bill.dueDayOfMonth,
+        bill,
         existingInstances,
         new Date(),
         new Date(bill.createdAt),
@@ -433,7 +523,7 @@ export const skipBillCycle = createServerFn({ method: 'POST' })
     const bill = await getBillById(db, userId, data.billId);
     if (!bill) throw new NotFoundError('Bill not found');
 
-    assertCanonicalCycle(data.dueDate, bill.dueDayOfMonth, bill.createdAt);
+    assertCanonicalCycle(data.dueDate, bill, bill.createdAt);
 
     try {
       const [created] = await db
@@ -501,12 +591,8 @@ export const changeDueDate = createServerFn({ method: 'POST' })
     const bill = await getBillById(db, userId, data.billId);
     if (!bill) throw new NotFoundError('Bill not found');
 
-    assertCanonicalCycle(data.cycleDueDate, bill.dueDayOfMonth, bill.createdAt);
-    assertValidNewDueDate(
-      data.newDueDate,
-      data.cycleDueDate,
-      bill.dueDayOfMonth,
-    );
+    assertCanonicalCycle(data.cycleDueDate, bill, bill.createdAt);
+    assertValidNewDueDate(data.newDueDate, data.cycleDueDate, bill);
 
     const [resolved] = await db
       .select({ id: billInstances.id })

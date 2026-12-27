@@ -3,6 +3,7 @@ import type {
   BillInstance,
   BillWithSchedule,
   DueDateChange,
+  PreviousDueDay,
 } from '#/features/bills/bills-model';
 import {
   buildBillOutlook,
@@ -36,6 +37,7 @@ function makeBill(
     scheduleIsActive: null,
     isOrphaned: false,
     dueDateChanges: [],
+    previousDueDays: [],
     ...overrides,
   } as BillWithSchedule;
 }
@@ -61,6 +63,21 @@ function makeInstance(
 /** A skip stores `amountActual = 0` — that convention is what keeps sums right. */
 function makeSkip(billId: string, dueDate: string): BillInstance {
   return { ...makeInstance(billId, dueDate, 0), kind: 'SKIP' };
+}
+
+function makePreviousDay(
+  billId: string,
+  dueDayOfMonth: number,
+  lastMonth: string,
+): PreviousDueDay {
+  return {
+    id: `prev-${billId}-${lastMonth}`,
+    userId: 'user-1',
+    billId,
+    dueDayOfMonth,
+    lastMonth,
+    createdAt: '2026-01-01T00:00:00.000Z',
+  };
 }
 
 function instMap(
@@ -676,5 +693,51 @@ describe('moved due dates', () => {
     const bill = { ...extended, dueDayOfMonth: 5 };
     const cycles = cyclesForBill(bill, [], new Date(2027, 0, 2));
     expect(cycles.map(c => c.dueDate)).toEqual(['2027-01-05', '2027-02-05']);
+  });
+});
+
+describe('regular due day changes', () => {
+  const today = new Date(2026, 11, 27);
+  const paid = [makeInstance('rent', '2026-12-01')];
+
+  it('does not reopen a paid month as overdue', () => {
+    const bill = makeBill({
+      id: 'rent',
+      dueDayOfMonth: 26,
+      previousDueDays: [makePreviousDay('rent', 1, '2026-12')],
+    });
+    expect(
+      cyclesForBill(bill, paid, today).map(c => [c.dueDate, c.status]),
+    ).toEqual([
+      ['2026-12-01', 'PAID'],
+      ['2027-01-26', 'SCHEDULED'],
+    ]);
+  });
+
+  it('does not make an earlier day overdue in the month before it starts', () => {
+    const bill = makeBill({
+      id: 'rent',
+      dueDayOfMonth: 1,
+      previousDueDays: [makePreviousDay('rent', 26, '2027-01')],
+    });
+    expect(
+      cyclesForBill(bill, [], new Date(2027, 0, 10)).map(c => [
+        c.dueDate,
+        c.status,
+      ]),
+    ).toEqual([
+      ['2027-01-26', 'SCHEDULED'],
+      ['2027-02-01', 'SCHEDULED'],
+    ]);
+  });
+
+  it('keeps a one-time move on a cycle still using the old day', () => {
+    const bill = makeBill({
+      id: 'rent',
+      dueDayOfMonth: 26,
+      previousDueDays: [makePreviousDay('rent', 1, '2027-01')],
+      dueDateChanges: [makeChange('rent', '2027-01-01', '2027-01-15')],
+    });
+    expect(cyclesForBill(bill, paid, today).at(-1)?.dueDate).toBe('2027-01-15');
   });
 });

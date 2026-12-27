@@ -41,10 +41,7 @@ export function MoveDueDateForm({
   const resetDueDate = useResetDueDate();
   const [serverError, setServerError] = React.useState<string | null>(null);
 
-  const { min, max } = newDueDateBounds(
-    cycle.cycleDueDate,
-    cycle.bill.dueDayOfMonth,
-  );
+  const { min, max } = newDueDateBounds(cycle.cycleDueDate, cycle.bill);
 
   const {
     register,
@@ -84,7 +81,10 @@ export function MoveDueDateForm({
     }
   }
 
-  const rangeMessage = `Pick a date from ${formatDate(min)} to ${formatDate(max)}`;
+  const rangeMessage =
+    min > max
+      ? "This cycle can't move because the next one is due the day after it"
+      : `Pick a date from ${formatDate(min)} to ${formatDate(max)}`;
 
   return (
     <>

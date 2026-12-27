@@ -149,3 +149,33 @@ export const dueDateChanges = sqliteTable(
     index('due_date_changes_user_id_idx').on(table.userId),
   ],
 );
+
+/**
+ * The due day a bill had before its regular due day changed.
+ *
+ * `bills.dueDayOfMonth` always holds the newest day. Rows here say which day
+ * applied up to and including `lastMonth`, so changing the day never rewrites
+ * the dates of months that came before it. Bills whose day never changed have
+ * no rows.
+ */
+export const previousDueDays = sqliteTable(
+  'previous_due_days',
+  {
+    id: text('id').primaryKey(),
+    userId: text('user_id').notNull(),
+    billId: text('bill_id')
+      .notNull()
+      .references(() => bills.id, { onDelete: 'cascade' }),
+    dueDayOfMonth: integer('due_day_of_month').notNull(),
+    /** `YYYY-MM`, inclusive. */
+    lastMonth: text('last_month').notNull(),
+    createdAt: text('created_at').default(isoNow).notNull(),
+  },
+  table => [
+    unique('previous_due_days_bill_id_last_month_unique').on(
+      table.billId,
+      table.lastMonth,
+    ),
+    index('previous_due_days_user_id_idx').on(table.userId),
+  ],
+);

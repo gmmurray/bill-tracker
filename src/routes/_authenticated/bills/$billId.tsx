@@ -3,6 +3,13 @@ import * as React from 'react';
 import { Controller, useForm } from 'react-hook-form';
 import { FiX } from 'react-icons/fi';
 import { z } from 'zod';
+import {
+  currentNextDueDate,
+  NextDueDateField,
+  type NextDueDateValue,
+  toDueDayChange,
+  validateNextDueDate,
+} from '#/components/next-due-date-field';
 import { PayBillDialog } from '#/components/pay-bill-dialog';
 import {
   AlertDialog,
@@ -44,9 +51,15 @@ import {
 import {
   computeEligibleHistoricalCycles,
   computeExtendedHistoricalCycle,
+  dueDayFor,
   formatCurrency,
+  scheduledDueDayStart,
 } from '#/features/bills/bills-helpers';
-import type { BillDetail, BillInstance } from '#/features/bills/bills-model';
+import type {
+  BillDetail,
+  BillDueDays,
+  BillInstance,
+} from '#/features/bills/bills-model';
 import {
   billDetailQueryOptions,
   useArchiveBill,
@@ -211,7 +224,7 @@ function BillDetailPage() {
       <LogHistoricalPaymentDrawer
         billId={billId}
         amountExpected={bill.amountExpected}
-        dueDayOfMonth={bill.dueDayOfMonth}
+        bill={bill}
         createdAt={bill.createdAt}
         allInstanceDueDates={bill.allInstanceDueDates}
         open={logDrawerOpen}
@@ -233,7 +246,7 @@ function BillDetailPage() {
 type EditBillFormValues = {
   name: string;
   amountDollars: string;
-  dueDayOfMonth: string;
+  nextDueDate: NextDueDateValue;
   payScheduleId: string;
   category: string;
   paymentUrl: string;
@@ -257,6 +270,7 @@ function BlueprintSection({
   onArchive: () => void;
 }) {
   const updateBillMutation = useUpdateBill();
+  const [today] = React.useState(() => new Date());
   const schedulesQuery = usePaySchedules();
   const activeSchedules = (schedulesQuery.data ?? []).filter(s => s.isActive);
 
@@ -270,7 +284,7 @@ function BlueprintSection({
     defaultValues: {
       name: '',
       amountDollars: '',
-      dueDayOfMonth: '',
+      nextDueDate: { date: '', everyLastDay: false },
       payScheduleId: 'none',
       category: 'none',
       paymentUrl: '',
@@ -283,21 +297,25 @@ function BlueprintSection({
     reset({
       name: bill.name,
       amountDollars: (bill.amountExpected / 100).toFixed(2),
-      dueDayOfMonth: String(bill.dueDayOfMonth),
+      nextDueDate: currentNextDueDate(bill, today),
       payScheduleId: bill.payScheduleId ?? 'none',
       category: bill.category ?? 'none',
       paymentUrl: bill.paymentUrl ?? '',
       isAutoPay: bill.isAutoPay,
       notes: bill.notes ?? '',
     });
-  }, [bill, reset]);
+  }, [bill, today, reset]);
 
   async function onSubmit(values: EditBillFormValues) {
+    const dueDayChange = toDueDayChange(
+      values.nextDueDate,
+      currentNextDueDate(bill, today),
+    );
     await updateBillMutation.mutateAsync({
       id: bill.id,
       name: values.name,
       amountExpected: Math.round(parseFloat(values.amountDollars) * 100),
-      dueDayOfMonth: parseInt(values.dueDayOfMonth, 10),
+      ...(dueDayChange && { dueDayChange }),
       payScheduleId:
         values.payScheduleId === 'none' ? null : values.payScheduleId,
       category:
@@ -400,25 +418,22 @@ function BlueprintSection({
               )}
             </div>
 
-            <div className="flex flex-col gap-1.5">
-              <Label htmlFor="bill-due-day">Due day of month</Label>
-              <Input
-                id="bill-due-day"
-                type="number"
-                min="1"
-                max="31"
-                {...register('dueDayOfMonth', {
-                  required: 'Due day is required',
-                  min: { value: 1, message: 'Must be between 1 and 31' },
-                  max: { value: 31, message: 'Must be between 1 and 31' },
-                })}
-              />
-              {errors.dueDayOfMonth && (
-                <p className="text-xs text-red-500">
-                  {errors.dueDayOfMonth.message}
-                </p>
+            <Controller
+              control={control}
+              name="nextDueDate"
+              rules={{
+                validate: value => validateNextDueDate(value, bill, today),
+              }}
+              render={({ field, fieldState }) => (
+                <NextDueDateField
+                  bill={bill}
+                  today={today}
+                  value={field.value}
+                  onChange={field.onChange}
+                  error={fieldState.error?.message}
+                />
               )}
-            </div>
+            />
 
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="bill-schedule">Pay schedule</Label>
@@ -547,10 +562,7 @@ function BlueprintSection({
               label="Expected amount"
               value={formatCurrency(bill.amountExpected)}
             />
-            <DetailField
-              label="Due day of month"
-              value={String(bill.dueDayOfMonth)}
-            />
+            <DetailField label="Due day of month" value={formatDueDay(bill)} />
             <div>
               <p className="text-xs font-semibold text-chill-text-muted uppercase tracking-wide mb-1">
                 Schedule
@@ -603,6 +615,14 @@ function BlueprintSection({
       )}
     </Card>
   );
+}
+
+/** Shows the day in effect now, plus a change that hasn't started yet. */
+function formatDueDay(bill: BillDetail): string {
+  const { date } = currentNextDueDate(bill, new Date());
+  const startsOn = scheduledDueDayStart(bill, date);
+  if (!startsOn) return String(bill.dueDayOfMonth);
+  return `${dueDayFor(bill, date.slice(0, 7))} (${bill.dueDayOfMonth} starting ${formatDueDate(startsOn)})`;
 }
 
 function DetailField({ label, value }: { label: string; value: string }) {
@@ -955,7 +975,7 @@ function formatCycleLabel(dueDate: string): string {
 function LogHistoricalPaymentDrawer({
   billId,
   amountExpected,
-  dueDayOfMonth,
+  bill,
   createdAt,
   allInstanceDueDates,
   open,
@@ -963,7 +983,7 @@ function LogHistoricalPaymentDrawer({
 }: {
   billId: string;
   amountExpected: number;
-  dueDayOfMonth: number;
+  bill: BillDueDays;
   createdAt: string;
   allInstanceDueDates: string[];
   open: boolean;
@@ -973,21 +993,19 @@ function LogHistoricalPaymentDrawer({
   const skipMutation = useSkipBillCycle();
 
   const { eligibleCycles, extendedCycle } = React.useMemo(() => {
-    const instances = allInstanceDueDates.map(dueDate => ({
-      dueDate,
-    })) as BillInstance[];
+    const instances = allInstanceDueDates.map(dueDate => ({ dueDate }));
     const eligible = computeEligibleHistoricalCycles(
-      dueDayOfMonth,
+      bill,
       instances,
       new Date(),
       new Date(createdAt),
     );
     const extended =
       eligible.length === 0
-        ? computeExtendedHistoricalCycle(dueDayOfMonth, instances)
+        ? computeExtendedHistoricalCycle(bill, instances)
         : null;
     return { eligibleCycles: eligible, extendedCycle: extended };
-  }, [allInstanceDueDates, dueDayOfMonth, createdAt]);
+  }, [allInstanceDueDates, bill, createdAt]);
 
   const mode: 'catch-up' | 'extend' | 'empty' =
     eligibleCycles.length > 0 ? 'catch-up' : extendedCycle ? 'extend' : 'empty';
